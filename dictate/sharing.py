@@ -3,7 +3,7 @@
 A Claude Code session runs scripts/meeting_notes.py "<what it's looking for>", which connects to this Dictate
 through a Unix socket in your runtime folder (XDG_RUNTIME_DIR: yours only; nothing goes over the network, and
 a connection from another user is refused). Dictate asks you, in a window above the others, which transcripts
-to give it, if any, each as its summary or as the whole transcript; nothing is ticked to begin with, and closing
+to give it, if any, and of each its summary, its topics or what was said (any of them); closing
 it, Escape, or not answering within WAIT is refusing. Only then is what you chose sent back, and the script prints
 it in that session, which sends it to Anthropic like anything else said there. Nothing is remembered: the next
 request asks again. While "Let Claude Code ask for transcripts" is off in Settings (as it is to begin with),
@@ -12,11 +12,12 @@ was shared.
 
 A request: one JSON line, {"topic": "...", "from": "<the session's folder>", "since"?, "until"?: "<a local time,
 ISO>"} (when the calls it's looking for were: either or both). The answer: one JSON line,
-{"shared": [{"title", "kind": "summary" | "transcript", "text"}]} or {"refused": "<why>"}."""
+{"shared": [{"title", "parts": [of "summary", "topics", "transcript"], "text"}]} or {"refused": "<why>"}."""
 import hashlib
 import json
 import logging
 import os
+import re
 import socket
 import struct
 import threading
@@ -25,7 +26,7 @@ from pathlib import Path
 
 from gi.repository import GLib
 
-from . import DATA, transcript
+from . import DATA, summary, transcript
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ def peer_uid(conn):
 
 class Server:
     """Listens for requests while Dictate runs. allowed(): whether asking is turned on (Settings); ask(topic,
-    where, during, answer): on the GTK thread, ask you, then answer(shared or None) (shared: [(path, kind)]); it
+    where, during, answer): on the GTK thread, ask you, then answer(shared or None) (shared: [(path, parts)]); it
     returns something to close() if you don't answer in time. during: (since, until), either None, or None."""
 
     def __init__(self, allowed, ask):
@@ -119,8 +120,8 @@ class Server:
             if not shared:
                 log.info("refused%s", "" if chosen else " (no answer in time)")
                 return self.reply(conn, {"refused": "The user chose not to share any transcripts."})
-            out = [part(path, kind) for path, kind in shared]
-            log.info("shared %s", ", ".join(f"{p.stem} ({k})" for p, k in shared))
+            out = [part(path, parts) for path, parts in shared]
+            log.info("shared %s", ", ".join(f"{p.stem} ({', '.join(k)})" for p, k in shared))
             self.reply(conn, {"shared": [o for o in out if o]})
 
     @staticmethod
@@ -131,14 +132,24 @@ class Server:
             pass
 
 
-def part(path, kind):
-    """What's shared of the transcript at path: its summary, or the whole transcript (its Markdown, which has its
-    summary and topics too). Never its recordings or voiceprints."""
+def part(path, parts):
+    """What's shared of the transcript at path: those of its summary, its topics and what was said (as its Markdown
+    has them, under ## Summary, ## Topics and ## Transcript, after how long it lasted). Never its recordings or
+    voiceprints."""
     item = transcript.read(path)
     if not item:
         return None
     title = f"Transcript, {item['started']:%A %-d %B %Y, %H:%M}" + (f" ({item['length']})" if item["length"] else "")
-    if kind == "summary":
+    md = path.read_text()
+    lasted = transcript.LASTED.search(md)
+    text = lasted[0] + "\n" if lasted else ""
+    if "summary" in parts:
         found = transcript.read_summary(path)
-        return {"title": title, "kind": "summary", "text": found.text if found else ""}
-    return {"title": title, "kind": "transcript", "text": path.read_text()}
+        text += summary.markdown(found.text if found else "")
+    if "topics" in parts:
+        section = re.search(r"\n## Topics\n.*?(?=\n## |\Z)", md, re.S)
+        text += section[0].rstrip("\n") + "\n" if section else ""
+    if "transcript" in parts:
+        text += "\n## Transcript\n" + "".join(f"\n**{clock} {who}:** {said}\n"
+                                              for clock, who, said in item["paragraphs"])
+    return {"title": title, "parts": [p for p in ("summary", "topics", "transcript") if p in parts], "text": text}

@@ -1,6 +1,7 @@
 """Sharing transcripts with Claude Code (the /meeting-notes skill): a session runs scripts/meeting_notes.py, and
-Dictate asks which transcripts to give it, if any, each as its summary or the whole of it. Off until it's turned on
-in Settings; refused unless you choose; nothing ticked to begin with. Settings also installs the skill and blocks
+Dictate asks which transcripts to give it, if any, and of each its summary, topics or what was said (any of them). Off
+until it's turned on in Settings; refused unless you choose; only summaries of those that mention it ticked to begin
+with. Settings also installs the skill and blocks
 Claude Code from reading Dictate's files itself (a deny rule in ~/.claude/settings.json)."""
 import json
 import os
@@ -19,6 +20,17 @@ WINDOW = "Share transcripts with Claude Code?"
 BUDGET = """# Transcript, Monday 19 October 2026, 10:00
 
 Lasted 27 min, until 10:27.
+
+## Summary
+
+### Overview
+They went through the demo budget.
+
+## Topics
+
+- **Demo budget** (Speaker 1, Me): Budget first.
+
+## Transcript
 
 **10:00:05 Speaker 1:** Shall we go through the demo budget?
 
@@ -39,6 +51,8 @@ def opened(start, allowed=True):
     folder.mkdir()
     (folder / "2026-10-19 10.00.00.md").write_text(BUDGET)
     (folder / "2026-10-19 10.00.00 summary.json").write_text(json.dumps({"text": SUMMARY, "final": True}))
+    (folder / "2026-10-19 10.00.00 topics.json").write_text(json.dumps(
+        {"topics": [{"title": "Demo budget", "points": ["Budget first."]}], "of": [[0, 0], [1, 0]]}))
     (folder / "2026-10-20 16.30.00.md").write_text(WEATHER)
     return app
 
@@ -46,8 +60,10 @@ def opened(start, allowed=True):
 MON, TUE = "Mon 19 Oct 2026, 10:00 · 27 min", "Tue 20 Oct 2026, 16:30 · 5 min"  # (each transcript's row)
 
 
-def choose(app, row, option):
-    app.send("choose", option=option, window_title=WINDOW, setting=row)
+def tick(app, row, *labels):
+    """Tick (or untick) these of a row's checkboxes: "Summary", "Topics", "Transcript"."""
+    for label in labels:
+        app.send("tick", label=label, window_title=WINDOW, setting=row)
 
 
 def ask(app, topic="the demo budget", *during):
@@ -106,6 +122,8 @@ def test_those_that_mention_it_come_first_set_to_share_their_summary(start):
         < texts.index("Other transcripts (1)") < texts.index(TUE)
     assert "Mentions budget, demo" in texts
     assert "Sharing the summary of Mon 19 Oct 10:00." in texts
+    assert app.send("ticked", window_title=WINDOW, setting=MON)["ticked"] == ["Summary"]
+    assert app.send("ticked", window_title=WINDOW, setting=TUE)["ticked"] == []
     app.click("Share", WINDOW)
     said = answer(*asked)
     assert "They went through the demo budget." in said and "Lovely weather" not in said
@@ -194,28 +212,47 @@ def test_only_what_is_chosen_is_shared(start):
     asked = ask(app)
     app.wait_window(WINDOW)
 
-    choose(app, MON, "Its summary")
+    tick(app, MON, "Summary", "Topics")  # (its summary was ticked: now only its topics)
     app.click("Share", WINDOW)
 
     said = answer(*asked)
-    assert "They went through the demo budget." in said and "(Its summary.)" in said
-    assert "Shall we go through" not in said and "Lovely weather" not in said
+    assert "Budget first." in said and "(Its topics:" in said
+    assert "They went through" not in said and "Shall we go through" not in said and "Lovely weather" not in said
     assert WINDOW not in app.send("windows")["titles"]
 
 
-def test_the_whole_transcript_can_be_shared(start):
+def test_any_of_its_summary_topics_and_transcript_can_be_shared(start):
     app = opened(start)
-    asked = ask(app)
+    asked = ask(app, "quarterly hiring plans")  # (nothing mentions it: nothing ticked)
     app.wait_window(WINDOW)
 
-    choose(app, MON, "Whole transcript")
-    choose(app, TUE, "Whole transcript")  # (it has no summary: the whole transcript is the only choice)
-    assert "Sharing the whole transcripts of Mon 19 Oct 10:00 and Tue 20 Oct 16:30." in app.read(WINDOW)
+    tick(app, MON, "Transcript", "Topics")
+    tick(app, TUE, "Transcript")
+    tick(app, TUE, "Summary", "Topics")  # (it has neither: they can't be ticked)
+    assert app.send("ticked", window_title=WINDOW, setting=TUE)["ticked"] == ["Transcript"]
+    assert "Sharing the transcript of Tue 20 Oct 16:30; the topics and transcript of Mon 19 Oct 10:00." \
+        in app.read(WINDOW)
     app.click("Share", WINDOW)
 
     said = answer(*asked)
-    assert "Shall we go through the demo budget?" in said and "Lovely weather today." in said
-    assert said.count("(The whole transcript.)") == 2
+    assert "(Its topics and transcript:" in said and "(Its transcript:" in said
+    assert "## Topics" in said and "Budget first." in said and "Shall we go through the demo budget?" in said
+    assert "They went through the demo budget." not in said  # (its summary wasn't ticked)
+    assert "Lovely weather today." in said
+
+
+def test_all_three_can_be_shared(start):
+    app = opened(start)
+    asked = ask(app)  # (it mentions the demo budget: its summary's ticked)
+    app.wait_window(WINDOW)
+
+    tick(app, MON, "Topics", "Transcript")
+    assert "Sharing the summary, topics and transcript of Mon 19 Oct 10:00." in app.read(WINDOW)
+    app.click("Share", WINDOW)
+
+    said = answer(*asked)
+    assert "(Its summary, topics and transcript:" in said
+    assert said.index("They went through") < said.index("Budget first.") < said.index("Shall we go through")
 
 
 def test_refusing_closing_or_escape_shares_nothing(start):
@@ -224,7 +261,7 @@ def test_refusing_closing_or_escape_shares_nothing(start):
                    lambda: app.send("press", key="Escape", window_title=WINDOW)):
         asked = ask(app)
         app.wait_window(WINDOW)
-        choose(app, MON, "Its summary")
+        tick(app, MON, "Transcript")
 
         refuse()
 

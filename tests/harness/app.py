@@ -620,6 +620,27 @@ def cmd_choose(option, window_title=None, setting=None):
     combo.set_active(model.index(option))
 
 
+def cmd_tick(label, window_title=None, setting=None):
+    """Tick or untick the checkbox with this label (in the row with this text, if there are several)."""
+    root = window(window_title)
+    if setting:
+        root = [w for w in descendants(root) if isinstance(w, Gtk.Box) and shown(w) and setting in texts(w)
+                and any(isinstance(k, Gtk.CheckButton) for k in descendants(w))][-1]
+    check = labelled(root, Gtk.CheckButton, label)[0]
+    if check.is_sensitive():  # (as clicking it: one greyed out can't be)
+        check.set_active(not check.get_active())
+
+
+def cmd_ticked(window_title=None, setting=None):
+    """The labels of the ticked checkboxes (in the row with this text, if given)."""
+    root = window(window_title)
+    if setting:
+        root = [w for w in descendants(root) if isinstance(w, Gtk.Box) and shown(w) and setting in texts(w)
+                and any(isinstance(k, Gtk.CheckButton) for k in descendants(w))][-1]
+    return {"ticked": [w.get_label() for w in descendants(root) if isinstance(w, Gtk.CheckButton) and shown(w)
+                       and w.get_active()]}
+
+
 def cmd_press(key, window_title=None):
     ev = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
     ev.keyval = Gdk.keyval_from_name(key)

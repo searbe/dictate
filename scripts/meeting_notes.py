@@ -67,8 +67,9 @@ def main():
     shared = answer["shared"]
     print(f"The user shared {len(shared)} transcript{'s' if len(shared) != 1 else ''} from Dictate.\n")
     for it in shared:
-        what = "Its summary" if it["kind"] == "summary" else "The whole transcript"
-        print(f"# {it['title']}\n\n({what}.)\n\n{it['text'].strip()}\n")
+        parts = it["parts"]
+        what = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+        print(f"# {it['title']}\n\n(Its {what}: only what they chose to share.)\n\n{it['text'].strip()}\n")
 
 
 if __name__ == "__main__":

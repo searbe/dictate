@@ -1,12 +1,13 @@
 """The window asking which transcripts to give Claude Code (sharing.py): what it's looking for, and when, if it said; a
-warning that what you share is sent to Anthropic; and every transcript, each with a dropdown: Don't share, its summary,
-or the whole transcript. Those that mention what it's looking for come first, under a heading of their own, set to share
-their summary. If it said when, only calls during that time (any of it) come first: those that mention it, or if none
+warning that what you share is sent to Anthropic; and every transcript, each with three checkboxes: its Summary, its
+Topics and its Transcript (what was said), any of them (one it doesn't have can't be ticked); none ticked, it isn't
+shared. Those that mention what it's looking for come first, under a heading of their own, set to share their summary.
+If it said when, only calls during that time (any of it) come first: those that mention it, or if none
 do, all of them. Mentioning is plain word matching, of the request's words that say what it's about (not everyday ones
 like "about", "recent", "team" or "morning": every call has those, and the time is said apart), in each transcript's
 summary and topics (not all it said: a long call says almost every word somewhere), at least two of them if the request
-has three or more; the rest under "Other transcripts", not shared (dimmed). Each heading has None, to set its group back
-to Don't share, and stays pinned at the top of the list while you scroll through its group. Above the buttons, what will
+has three or more; the rest under "Other transcripts", not shared (dimmed). Each heading has None, to untick all of its
+group, and stays pinned at the top of the list while you scroll through its group. Above the buttons, what will
 be shared, whatever you've scrolled to. Share (once something's chosen) or Refuse; closing it, or Escape, is refusing.
 Drag it by its background to see what's behind it."""
 import re
@@ -18,6 +19,8 @@ from . import transcript
 
 TITLE = "Share transcripts with Claude Code?"
 DIM = 0.45  # how a transcript that isn't being shared looks
+PARTS = [("summary", "Summary"), ("topics", "Topics"), ("transcript", "Transcript")]  # (in its Markdown's order)
+PLURAL = {"summary": "summaries", "topics": "topics", "transcript": "transcripts"}
 MATCHED, DURING, OTHERS = "Mentions what Claude is looking for", "When Claude is looking for", "Other transcripts"
 _EVERYDAY = """
 about above after again against also among another anyone anything around asked back because been before being
@@ -77,7 +80,8 @@ def describe(during):
 
 
 class ShareWindow:
-    """answer([(path, "summary" | "transcript")]) once you Share, or answer(None) if you refuse (however)."""
+    """answer([(path, [part, ...])]) once you Share (parts: of "summary", "topics", "transcript"), or answer(None)
+    if you refuse (however)."""
 
     def __init__(self, topic, where, during, answer):
         self.answer, self.answered = answer, False
@@ -108,7 +112,7 @@ class ShareWindow:
                 first, heading = inside, DURING
         groups = [(heading, first), (OTHERS, [x for x in items if x not in first])]
         groups = [(title, group) for title, group in groups if group]
-        self.rows, self.headers = [], []  # rows: (item, kind(), set_kind(value), group's title)
+        self.rows, self.headers = [], []  # rows: (item, parts(), set_parts([part]), group's title)
         self.listing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_end=16)  # (clear of the
         # scrollbar, which shows over the list when the pointer's on it)
         for title, group in groups:
@@ -139,7 +143,7 @@ class ShareWindow:
         self.hud.win.set_urgency_hint(True)
 
     def header(self, title, n):
-        """A group's heading: its title, how many, and None (set them all back to Don't share)."""
+        """A group's heading: its title, how many, and None (untick them all)."""
         box = Gtk.Box(spacing=8, margin_top=8, margin_bottom=2)
         box.pack_start(d.classes(Gtk.Label(label=f"{title} ({n})", xalign=0), "field-label"), True, True, 0)
         none = d.button("None", lambda: self.none(title), "quiet", small=True,
@@ -160,22 +164,33 @@ class ShareWindow:
         words.pack_start(d.text(gist[:220] + ("…" if len(gist) > 220 else ""), "small", wrap=True, max_chars=56),
                          False, False, 0)
         box.pack_start(words, True, True, 0)
-        kinds = [(None, "Don't share")] + ([("summary", "Its summary")] if overview else []) + \
-            [("transcript", "Whole transcript")]
-        values = [v for v, _ in kinds]
-        start = "summary" if wanted and overview else None  # (a summary, not a whole transcript, unasked)
-        kind = d.combo(kinds, start, lambda v: (words.set_opacity(1.0 if v else DIM), self.chosen()))
+        found_topics = transcript.read_topics(it["path"])
+        has = {"summary": bool(overview), "topics": bool(found_topics and found_topics.topics), "transcript": True}
+        start = {"summary"} if wanted and overview else set()  # (a summary, not the whole transcript, unasked)
+        ticks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, valign=Gtk.Align.START)
+        checks = {}
+        for part, label in PARTS:
+            check = Gtk.CheckButton(label=label, active=part in start, sensitive=has[part])
+            check.set_tooltip_text(f"Share its {label.lower()}" if has[part] else f"It has no {label.lower()}")
+            check.connect("toggled", lambda _: (words.set_opacity(1.0 if parts() else DIM), self.chosen()))
+            ticks.pack_start(check, False, False, 0)
+            checks[part] = check
+
+        def parts():
+            return [p for p, _ in PARTS if checks[p].get_active()]
+
+        def set_parts(chosen):
+            for p, check in checks.items():
+                check.set_active(p in chosen)
         words.set_opacity(1.0 if start else DIM)  # (not being shared: plainly so)
-        kind.set_valign(Gtk.Align.START)
-        kind.set_tooltip_text(f"Share {it['started']:%a %-d %b, %H:%M}?")
-        box.pack_end(kind, False, False, 0)
-        self.rows.append((it, lambda: values[kind.get_active()], lambda v: kind.set_active(values.index(v)), group))
+        box.pack_end(ticks, False, False, 0)
+        self.rows.append((it, parts, set_parts, group))
         return box
 
     def none(self, group):
-        for _, _, set_kind, title in self.rows:
+        for _, _, set_parts, title in self.rows:
             if title == group:
-                set_kind(None)
+                set_parts([])
 
     def pin(self):
         """Pin the heading of the group at the top of the list there, once its own has scrolled out of sight."""
@@ -196,21 +211,22 @@ class ShareWindow:
             self.pinned.set_visible(bool(current))
 
     def picked(self):
-        return [(it, kind()) for it, kind, _, _ in self.rows if kind()]
+        return [(it, parts()) for it, parts, _, _ in self.rows if parts()]
 
     def chosen(self):
         """What will be shared, said above the buttons (whatever's scrolled into view); Share once there's any."""
         picked = self.picked()
-        summaries = [when(it) for it, k in picked if k == "summary"]
-        wholes = [when(it) for it, k in picked if k == "transcript"]
-        parts = ([f"the summar{'ies' if len(summaries) > 1 else 'y'} of {join(summaries)}"] if summaries else []) + \
-                ([f"the whole transcript{'s' if len(wholes) > 1 else ''} of {join(wholes)}"] if wholes else [])
-        self.sharing.set_text(f"Sharing {' and '.join(parts)}." if parts else "Nothing chosen to share.")
+        alike = {}  # the same parts of several transcripts: said once
+        for it, parts in picked:
+            alike.setdefault(tuple(parts), []).append(when(it))
+        said = [f"the {join([PLURAL[p] if len(whens) > 1 else p for p in parts])} of {join(whens)}"
+                for parts, whens in alike.items()]
+        self.sharing.set_text(f"Sharing {'; '.join(said)}." if said else "Nothing chosen to share.")
         self.share.set_sensitive(bool(picked))
 
     def give(self):
         if self.picked():  # (Share is greyed out until something's chosen)
-            self.finish([(it["path"], kind) for it, kind in self.picked()])
+            self.finish([(it["path"], parts) for it, parts in self.picked()])
 
     def refuse(self):
         self.finish(None)
