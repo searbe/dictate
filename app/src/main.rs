@@ -4,6 +4,8 @@
 mod harness;
 #[allow(dead_code)] // (until the capsule and the tray are here to show it)
 mod menu;
+#[allow(dead_code)] // (until the app is here to start it)
+mod tray;
 mod xwin;
 
 use gtk::prelude::*;
