@@ -15,6 +15,7 @@
 //!   Opus file to save), `ear` (the ear to pass it to, if any), `chunks` (whether Dictate wants the sound too):
 //!   start recording (record.rs); answered once it has, or with `error`. Then `hush`, `on`, and `stop`
 //!   (answered once everything recorded is saved and passed on), each with its `rec`.
+mod echo;
 mod live;
 mod models;
 mod proto;
@@ -135,6 +136,21 @@ fn main() {
                 }
                 let labels: Vec<String> = ids.iter().map(|part| found.label(*part)).collect();
                 answer(json!({"of": ofs, "labels": labels}), Vec::new());
+            })),
+            // (for checking echo.rs against what it was ported from: tests/test_echo.py)
+            "echoes" => drop(thread::spawn(move || {
+                let played = head["played"].as_u64().unwrap_or(0) as usize;
+                let mut echo = echo::Echo::default();
+                for chunk in block[..played].chunks(models::RATE / 5) {
+                    echo.played(chunk); // (as the speakers' recorder passes it on)
+                }
+                let (heard, mut at, mut found) = (floats(&block[played..]), 0, Vec::new());
+                for stretch in head["stretches"].as_array().into_iter().flatten() {
+                    let length = stretch[1].as_u64().unwrap_or(0) as usize;
+                    found.push(echo.echo(stretch[0].as_f64().unwrap_or(0.0), &heard[at..at + length]));
+                    at += length;
+                }
+                answer(json!({"echoes": found}), Vec::new());
             })),
             "record" => {
                 let strings = |value: &Value| -> Vec<String> {

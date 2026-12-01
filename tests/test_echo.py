@@ -1,7 +1,8 @@
-"""Telling the speakers picked up again by the microphone from you speaking (echo.py). The rooms here are
-made up: the speakers' sound a moment later, quieter, duller and ringing on. How it does in a real room is
-in echo.py's notes."""
+"""Telling the speakers picked up again by the microphone from you speaking (echo.py, and core/src/echo.rs,
+ported from it: every test here is run on each). The rooms here are made up: the speakers' sound a moment
+later, quieter, duller and ringing on. How it does in a real room is in echo.py's notes."""
 import numpy as np
+import pytest
 import soundfile
 
 from conftest import needs_models, sample_speech
@@ -25,9 +26,31 @@ def room(sound, delay=0.06):
     return (out + np.random.default_rng(1).normal(0, 0.001, len(out))).astype(np.float32)
 
 
+class CoreEcho:
+    """dictate-core's: asked afresh each time about every stretch so far (what it's learnt of how loud an echo
+    is comes from those before), for its answer about the last."""
+
+    def __init__(self, data):
+        self.data, self.stretches = data, []
+
+    def echo(self, start, samples):
+        from dictate import core
+        self.stretches.append((start, np.asarray(samples, np.float32)))
+        answer, _ = core.ask("echoes", self.data + b"".join(s.tobytes() for _, s in self.stretches),
+                             played=len(self.data), stretches=[[at, len(s)] for at, s in self.stretches])
+        return answer["echoes"][-1]
+
+
+@pytest.fixture(autouse=True, params=["python", "dictate-core"])
+def which(request):
+    played.by = request.param
+
+
 def played(sound):
-    e = echo.Echo()
     data = (np.clip(sound, -1, 1) * 32767).astype(np.int16).tobytes()
+    if played.by == "dictate-core":
+        return CoreEcho(data)
+    e = echo.Echo()
     for i in range(0, len(data), RATE // 5):  # as the speakers' recorder passes it on
         e.played(data[i:i + RATE // 5])
     return e

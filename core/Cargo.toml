@@ -7,8 +7,10 @@ license = "MIT"
 
 [dependencies]
 libc = "0.2"
+nalgebra = "0.33"
 ogg = "0.9"
 opus = "0.4"
+rustfft = "6"
 serde_json = "1"
 sherpa-onnx = "2.0.3"
 
