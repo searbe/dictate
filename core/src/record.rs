@@ -44,11 +44,14 @@ pub enum Event {
     Sound,
     /// A tenth of a second of what was recorded (16-bit samples), for whoever asked for `chunks`.
     Audio(Vec<u8>),
+    /// The recorder stopped by itself (it crashed, or was killed): nothing more is recorded.
+    Gone,
 }
 
 pub struct Recording {
     child: Mutex<Child>,
     hushed: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
     saving: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -60,6 +63,7 @@ impl Recording {
 
     /// Stop recording: returns once everything recorded is saved and passed on.
     pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
         let mut child = self.child.lock().unwrap();
         unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
         if let Some(saving) = self.saving.lock().unwrap().take() {
@@ -98,13 +102,18 @@ pub fn start(settings: Settings) -> io::Result<Recording> {
     let child = command.spawn()?;
     drop(command); // (our copy of its end of the socket: closed, so the socket ends when the program does)
     let hushed = Arc::new(AtomicBool::new(false));
-    let is_hushed = hushed.clone();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let (is_hushed, is_stopping) = (hushed.clone(), stopping.clone());
     let saving = std::thread::spawn(move || {
         if let Err(err) = pump(ours, file, &settings, &is_hushed) {
             crate::log!("recording: to {} stopped: {err}", settings.path);
         }
+        if !is_stopping.load(Ordering::Relaxed) {
+            crate::log!("recording: the recorder of {} stopped by itself", settings.path);
+            (settings.events)(Event::Gone);
+        }
     });
-    Ok(Recording { child: Mutex::new(child), hushed, saving: Mutex::new(Some(saving)) })
+    Ok(Recording { child: Mutex::new(child), hushed, stopping, saving: Mutex::new(Some(saving)) })
 }
 
 fn pump(mut from: UnixStream, file: File, settings: &Settings, hushed: &AtomicBool) -> io::Result<()> {

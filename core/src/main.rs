@@ -307,6 +307,7 @@ fn main() {
                             record::Event::Audio(chunk) => Message { head: json!({"event": "audio", "rec": rec}), block: chunk },
                             record::Event::Lost(seconds) => Message { head: json!({"event": "lost", "rec": rec, "seconds": seconds}), block: Vec::new() },
                             record::Event::Sound => Message { head: json!({"event": "sound", "rec": rec}), block: Vec::new() },
+                            record::Event::Gone => Message { head: json!({"event": "gone", "rec": rec}), block: Vec::new() },
                         });
                     }),
                 };
