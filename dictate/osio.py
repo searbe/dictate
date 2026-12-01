@@ -341,7 +341,7 @@ if LINUX:
     class Recorder:
         def start(self, path, speakers=False, live=None, on_audio=None, echo_cancel=False, mic=None,
                   on_sound=lambda: None, on_move=lambda: None, on_lost=lambda seconds: None,
-                  on_gone=lambda: None):
+                  on_gone=lambda: None, call=None):
             """Record the microphone (mic: its name from microphones(); None, the default one), or (speakers)
             whatever this computer is playing: PipeWire's monitor of the default output (still heard while the
             output is muted). echo_cancel: the microphone with what the speakers are playing taken out of it (see
@@ -354,7 +354,8 @@ if LINUX:
             given. Then nothing's lost however busy Dictate is, and the recording keeps to the clock: samples that
             don't come are made up with silence, and on_lost(seconds) says how much. hush(True): silence is saved
             and passed on instead of what's heard, and on_sound() says when something is. on_gone(): dictate-core
-            stopped by itself (it crashed), and the recording with it. on_audio, on_sound, on_lost and on_gone run
+            stopped by itself (it crashed), and the recording with it. call: the stt.Call that's told what the
+            speakers play (for its echo check, and telling voices apart). on_audio, on_sound, on_lost and on_gone run
             on core.py's reader thread: they mustn't wait for dictate-core."""
             self.canceller, self.stream, self.rec = None, None, None  # self.stream: the PipeWire node that reads
             self.on_move = on_move                                    # the microphone
@@ -387,7 +388,8 @@ if LINUX:
                     on_gone()
             self.rec = core.listen(heard)
             answer, _ = core.ask("record", rec=self.rec, program=[*cmd, "--raw", "-"], path=str(path),
-                                 ear=getattr(live, "ear", None), chunks=bool(on_audio))
+                                 ear=getattr(live, "ear", None), chunks=bool(on_audio),
+                                 call=call.id if call else None)
             if "error" in answer:
                 core.forget(self.rec)
                 raise OSError(answer["error"])

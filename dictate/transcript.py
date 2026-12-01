@@ -21,18 +21,16 @@ beside it with which paragraph is on which, by their place in it (a paragraph en
 is a live summary (summary.py), with a final pass when it's stopped; above the topics."""
 import json
 import logging
-import queue
 import re
 import threading
 import time
-from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 from gi.repository import GLib
 
-from . import DATA, echo, llm, osio, store, stt, summary, topics, voices
+from . import DATA, llm, osio, store, stt, summary, topics, voices
 
 log = logging.getLogger(__name__)
 
@@ -365,83 +363,6 @@ def forget_voiceprints():
         f.unlink(missing_ok=True)
 
 
-def parts_of(samples, words, narrow):
-    """[(start, end)] in seconds: the parts of a stretch said by one voice each, cut at its short pauses and,
-    within those, where the voice changes (voices.turns), between words. Each starts where its audio does."""
-    out = []
-    for at, piece in stt.stretches(samples, PIECE) or [(0, samples)]:
-        turns = [(at / stt.RATE + a, at / stt.RATE + b) for a, b in voices.turns(piece, narrow)] if narrow is not None \
-            else [(at / stt.RATE, (at + len(piece)) / stt.RATE)]
-        out += between_words(turns, words) if words else turns
-    return out
-
-
-def voiced_parts(samples, words, narrow, known):
-    """[(start, end, voiceprint, voice or None)]: the parts of a stretch said by one voice each (as parts_of), with
-    their voiceprints. Once two voices or more are known ({voice: unit vector}: Voices.told_apart), a piece
-    between short pauses that has words is told apart word by word (voices.by_word), giving each part the voice
-    it is; else, and before then, by where the voice changes (voices.turns), leaving which voice to Voices."""
-    if len(known) < 2 or not words:
-        parts = parts_of(samples, words, narrow)
-        return [(a, b, voices.voiceprint(samples[int(a * stt.RATE):int(b * stt.RATE)]), None) for a, b in parts]
-    out = []
-    for at, piece in stt.stretches(samples, PIECE) or [(0, samples)]:
-        a, b = at / stt.RATE, (at + len(piece)) / stt.RATE
-        inside = [(t - a, w) for t, w in words if a - 0.1 <= t < b]  # (a word can start just before its audio)
-        out += [(a + s, a + e, v, who) for s, e, v, who in voices.by_word(piece, inside, known, narrow)]
-    return out
-
-
-def said_in(parts, words, text):
-    """The words of each part: from its start to the next one's (so a word in a pause between them is kept)."""
-    if len(parts) == 1:
-        return [text]
-    starts = [a for a, _ in parts[1:]]
-    return ["".join(w for t, w in words
-                    if (i == 0 or t >= parts[i][0]) and (i == len(parts) - 1 or t < starts[i])).strip()
-            for i in range(len(parts))]
-
-
-def between_words(parts, words, near=0.6):
-    """parts, with each change of voice moved to the longest gap between words within near seconds of it
-    (people take turns between words, and voiceprints only find the change to within a few tenths)."""
-    starts = [t for t, _ in words]
-    edges = [parts[0][0]]
-    for _, cut in parts[:-1]:
-        gaps = [(starts[i] - starts[i - 1], starts[i]) for i in range(1, len(starts)) if abs(starts[i] - cut) <= near]
-        edges.append(max(gaps)[1] - 0.01 if gaps else cut)  # just before the word that starts the new turn
-    return list(zip(edges, [*edges[1:], parts[-1][1]]))
-
-
-class Recent:
-    """The last few minutes of what the speakers played, as recorded (16-bit chunks), for the segmenter."""
-
-    def __init__(self, seconds):
-        self.most, self.chunks, self.kept, self.total = int(seconds * stt.RATE), deque(), 0, 0
-        self.lock = threading.Lock()
-
-    def add(self, chunk):
-        samples = np.frombuffer(chunk, np.int16)
-        with self.lock:
-            self.chunks.append(samples)
-            self.kept += len(samples)
-            self.total += len(samples)
-            while self.kept - len(self.chunks[0]) >= self.most:
-                self.kept -= len(self.chunks.popleft())
-
-    def end(self):
-        """Seconds recorded so far."""
-        return self.total / stt.RATE
-
-    def audio(self, a, b):
-        """(start, samples): what was played from a to b seconds, as float32 (from start, if a is no longer kept)."""
-        with self.lock:
-            first = self.total - self.kept
-            whole = np.concatenate(self.chunks) if self.chunks else np.zeros(0, np.int16)
-        i, j = max(0, int(a * stt.RATE) - first), max(0, int(b * stt.RATE) - first)
-        return (first + i) / stt.RATE, whole[i:j].astype(np.float32) / 32768
-
-
 class Session:
     """A transcript being recorded. on_change() runs on the GTK thread whenever the transcript changes; on_sound()
     whenever something is heard while it's paused."""
@@ -461,10 +382,8 @@ class Session:
         self.path = FOLDER / f"{stamp}.md"
         self.heard = []  # (who, start, end, text, voice id or None), in seconds since the start
         self.voices = voices.Voices(voices.remembered()) if voices.available() else None
-        self.known = {}  # the voices heard long enough to tell words apart by, as of the latest stretch
-        self.band = (0.0, 0.0)  # the speakers' power above 4 kHz, and in all: is it a phone line?
+        self.pending = set()  # the starts of the speakers' stretches in the transcript not split between voices yet
         self.previewing = {}  # who: (start, text) of what they're saying, before it's transcribed whole
-        self.echo = echo.Echo()  # what the speakers played, to tell the microphone's echoes of it
         self.muted = {who: [] for who, _ in SOURCES}  # [start, end] (end None: still muted)
         self.paused = self.stopped = self.deleted = False
         self.resumed = 0.0  # when it was last resumed
@@ -473,18 +392,19 @@ class Session:
         self.last_merge = self.now()
         self.summary, self.last_summary = summary.Summary(), self.now()
         self.gpu_free_for = 0.0  # seconds the GPU has been free while the smaller model is loaded on the CPU
-        self.start_settling()
+        self.call = stt.Call(self.from_core, voices=bool(self.voices), segmenter=voices.segmenter_available())
         llm.server.keep(True)  # the model, loaded for the whole call (from now, so it's ready for the first topics)
         llm.server.warm(hold=False)
         GLib.timeout_add(int(topics.TICK * 1000), self.tick)
         self.recorders, self.lives, self.recordings = [], [], []
         for who, speakers in SOURCES:
             path = str(FOLDER / f"{stamp} {who}.ogg")
-            live = stt.Live(pause=PAUSE, on_text=lambda *heard, who=who: self.hear(who, *heard),
-                            on_preview=lambda *so_far, who=who: self.preview(who, *so_far))
+            live = stt.Live(pause=PAUSE, call=self.call, who=who,  # (a real one's heard through the call:
+                            on_text=lambda *heard, who=who: self.hear(who, *heard),  # these two are for the
+                            on_preview=lambda *so_far, who=who: self.preview(who, *so_far))  # tests' stand-ins)
             rec = osio.Recorder()
             rec.start(path, speakers=speakers, echo_cancel=not speakers, mic=mic, live=live,
-                      on_audio=(lambda chunk: (self.echo.played(chunk), self.recent.add(chunk))) if speakers else None,
+                      call=self.call if speakers else None,
                       on_sound=lambda: GLib.idle_add(lambda: self.on_sound() and False),
                       on_move=live.anew, on_lost=lambda seconds: GLib.idle_add(self._lost, seconds),
                       on_gone=lambda: GLib.idle_add(self._gone))
@@ -509,33 +429,26 @@ class Session:
             self.say_lost = 2 * self.lost
             self.on_lost(self.lost)
 
+    def from_core(self, head, prints):
+        """What dictate-core has made of what the call's ears heard (stt.Call; on core.py's reader thread)."""
+        if head["event"] == "preview":
+            return GLib.idle_add(self._preview, head["who"], head["start"], head["text"])
+        heard, prints = [], list(prints)
+        for part in head["parts"]:
+            voice = PENDING if head["pending"] else None  # (pending: whose it is, provisionally, until it's settled)
+            if part["voice"]:
+                voice = (prints.pop(0), part["end"] - part["start"], part["narrow"], part["likely"])
+            heard.append(((head["who"], part["start"], part["end"], part["text"]), voice))
+        if head["event"] == "settled":
+            GLib.idle_add(self._settled, head["stretch"], heard)
+        else:
+            GLib.idle_add(self._add, head["who"], heard)
+
     def hear(self, who, start, end, text, samples=None, words=None):
-        """A stretch of speech has been transcribed (on Live's thread, where it's split between voices too:
-        voiceprints are slow-ish, the GTK thread mustn't wait for them). What the microphone heard is cut at
-        its short pauses too, so that the speakers' echo in it can be left out, and you kept."""
-        heard = [((who, start, end, text), None)]
-        real = isinstance(samples, np.ndarray)  # (not a test's stand-in)
-        if who == "me" and real:
-            parts = parts_of(samples, words, None)
-            heard = [((who, start + a, start + b, said), None)
-                     for (a, b), said in zip(parts, said_in(parts, words, text))
-                     if said and not self.echo.echo(start + a, samples[int(a * stt.RATE):int(b * stt.RATE)])]
-        elif who == "them" and self.voices and real and voices.segmenter_available():
-            high, total = voices.band(samples)
-            self.band = (self.band[0] + high, self.band[1] + total)
-            heard = [((who, start, end, text), PENDING)]  # whose it is, provisionally: split once more is heard
-            self.settling.put((start, end, text, samples, words, voices.narrowband(power=self.band)))
-        elif who == "them" and self.voices and real:  # (no segmentation model: told apart by voiceprints alone)
-            high, total = voices.band(samples)
-            self.band = (self.band[0] + high, self.band[1] + total)
-            narrow = voices.narrowband(power=self.band)
-            found = voiced_parts(samples, words, narrow, self.known)  # (self.known: the GTK thread's latest, see _add)
-            parts = [(a, b) for a, b, _, _ in found]
-            heard = [((who, start + a, start + b, said), (v, b - a, narrow, w))
-                     for (_, _, v, w), (a, b), said in zip(found, parts, said_in(parts, words, text)) if said]
-        elif who == "them" and self.voices:
-            heard = [((who, start, end, text), (voices.voiceprint(samples), end - start, False))]
-        GLib.idle_add(self._add, who, heard)
+        """A stretch of speech, whole, with nothing to work out (the tests' stand-ins for stt.Live give these;
+        a real call's stretches come through from_core)."""
+        voice = (voices.voiceprint(samples), end - start, False) if who == "them" and self.voices else None
+        GLib.idle_add(self._add, who, [((who, start, end, text), voice)])
 
     def _add(self, who, heard):
         for stretch, voice in heard:
@@ -549,49 +462,10 @@ class Session:
         if any(not self.left_out(*stretch, them) for stretch, _ in heard):
             self.added = self.now()
         if self.voices:
-            self.known = self.voices.told_apart()  # (for hear(), on Live's thread: a new dict, never changed)
+            self.call.know(self.voices.told_apart())  # (those it can tell words apart by, from now)
         self.previewing.pop(who, None)  # now transcribed whole
         self.save()
         self.on_change()
-
-    # --- who said what, once more has been heard ---
-    def start_settling(self):
-        self.recent = Recent(RECENT)  # what the speakers played lately, for the segmenter
-        self.settling = queue.Queue()  # stretches from the speakers to split between voices (hear(), _settle())
-        self.pending = set()  # the starts of those in the transcript, not split yet
-        self.settled = threading.Event()  # set once the last one has been (after stop())
-        threading.Thread(target=self._settle, daemon=True).start()
-
-    def _settle(self):
-        """On its own thread: split each stretch from the speakers between voices where the segmenter hears the
-        voice change, once AHEAD seconds more have been heard (or recording has stopped), then hand the parts
-        to Voices (on the GTK thread)."""
-        while (item := self.settling.get()) is not None:
-            start, end, text, samples, words, narrow = item
-            while not self.stopped and self.recent.end() < end + AHEAD:
-                time.sleep(0.2)
-            try:
-                heard = self._split(start, end, text, samples, words, narrow)
-            except Exception:  # never lose what was said: keep it whole
-                log.exception("couldn't split a stretch between voices")
-                heard = [(("them", start, end, text), (voices.voiceprint(samples), end - start, narrow, None))]
-            GLib.idle_add(self._settled, start, heard)
-        self.settled.set()
-
-    def _split(self, start, end, text, samples, words, narrow):
-        """The parts of a stretch said by one voice each: cut where the segmenter, hearing from up to WINDOW
-        seconds before it to AHEAD after, hears the voice change; each change moved to the gap between words."""
-        at, window = self.recent.audio(min(start, end - WINDOW), end + AHEAD)
-        length = len(samples) / stt.RATE
-        cuts = [c + at - start for c in voices.changes(window)] if len(window) else []
-        edges = [0.0, *(c for c in cuts if 0.3 < c < length - 0.3), length]
-        parts = list(zip(edges, edges[1:]))
-        if words and len(parts) > 1:
-            parts = between_words(parts, words)
-        parts = [(a, b) for a, b in parts if b - a >= 0.05]
-        return [(("them", start + a, start + b, said),
-                 (voices.voiceprint(samples[int(a * stt.RATE):int(b * stt.RATE)]), b - a, narrow, None))
-                for (a, b), said in zip(parts, said_in(parts, words, text)) if said]
 
     def _settled(self, start, heard):
         """A stretch from the speakers has been split between voices: its parts replace it."""
@@ -600,15 +474,9 @@ class Session:
         self._add("them", heard)
         return False
 
-    def finish_settling(self):
-        """Split what's still to be split now (recording has stopped), and wait until it's been handed over."""
-        self.settling.put(None)
-        self.settled.wait()
-
     def preview(self, who, start, text, samples=None, at=None):
-        """What who is saying so far (on Live's thread); samples: the end of it, from at seconds."""
-        echoed = who == "me" and samples is not None and self.echo.echo(at, samples)
-        GLib.idle_add(self._preview, who, start, None if echoed else text)
+        """What who is saying so far (from the tests' stand-ins for stt.Live: see hear)."""
+        GLib.idle_add(self._preview, who, start, text)
 
     def _preview(self, who, start, text):
         if not self.stopped:
@@ -676,8 +544,8 @@ class Session:
             for rec in self.recorders:
                 rec.stop()
             for live in self.lives:
-                live.finish()  # its last stretches arrive through hear(), before on_done
-            self.finish_settling()
+                live.finish()  # its last stretches arrive, before on_done,
+            self.call.end()  # and the speakers' still to be split between voices
             GLib.idle_add(saved)
         def saved():
             llm.server.keep(False)

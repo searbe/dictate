@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use sherpa_onnx::VoiceActivityDetector;
 
 use crate::models::{LEAD, Models, PAUSE, RATE, WINDOW};
-use crate::proto::{Message, Out, bytes};
+use crate::proto::{Message, Out};
 
 const HOLDS: f32 = 600.0; // seconds of sound the detector keeps
 const PREVIEW_PAUSE: f32 = 0.25; // seconds: a preview is built from the stretch's pieces between pauses this short
@@ -43,8 +43,17 @@ pub enum In {
     Finish(Value),
 }
 
+/// What an ear hears, as it's heard (times in seconds from the start).
+pub enum Heard {
+    /// A stretch, transcribed: its words ([seconds into it, word]) and sound.
+    Text { start: f64, end: f64, text: String, words: Vec<(f32, String)>, samples: Vec<f32> },
+    /// What the stretch being spoken says so far, and the end of its sound (tail), from `at`.
+    Preview { start: f64, text: String, at: f64, tail: Vec<f32> },
+}
+
 pub struct Settings {
     pub id: u64,
+    pub sink: Box<dyn Fn(Heard) + Send>, // where what it hears goes: to Dictate as events, or to its call
     pub whole: bool,
     pub path: Option<String>,
     pub pause: Option<f32>,
@@ -210,16 +219,11 @@ impl Ear {
             self.detector.pop();
             let heard = self.models.recognise(&samples);
             let text = heard.text.trim().to_string();
+            self.texts.push(text.clone());
             if self.settings.text && !text.is_empty() {
-                let _ = self.out.send(Message {
-                    head: json!({
-                        "event": "text", "ear": self.settings.id, "start": start as f64 / RATE as f64,
-                        "end": (start + samples.len()) as f64 / RATE as f64, "text": text, "words": heard.words,
-                    }),
-                    block: bytes(&samples),
-                });
+                let (start, end) = (start as f64 / RATE as f64, (start + samples.len()) as f64 / RATE as f64);
+                (self.settings.sink)(Heard::Text { start, end, text, words: heard.words, samples });
             }
-            self.texts.push(text);
         }
     }
 
@@ -281,13 +285,8 @@ impl Ear {
         let (at, tail) = pieces.last().unwrap();
         if !text.is_empty() {
             let from = self.offset + start;
-            let _ = self.out.send(Message {
-                head: json!({
-                    "event": "preview", "ear": self.settings.id, "start": from as f64 / RATE as f64,
-                    "text": text, "at": (from + at) as f64 / RATE as f64,
-                }),
-                block: bytes(tail),
-            });
+            let (start, at) = (from as f64 / RATE as f64, (from + at) as f64 / RATE as f64);
+            (self.settings.sink)(Heard::Preview { start, text, at, tail: tail.clone() });
         }
     }
 

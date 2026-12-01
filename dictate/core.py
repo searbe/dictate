@@ -92,7 +92,7 @@ class Core:
                 head_length, block_length = struct.unpack("<II", exactly(8))
                 head, block = json.loads(exactly(head_length)), exactly(block_length)
                 if "event" in head:
-                    heard = self.ears.get(head.get("ear", head.get("rec")))
+                    heard = self.ears.get(head.get("ear", head.get("rec", head.get("call"))))
                     if heard:
                         heard(head, block)
                 elif head.get("id") in self.waiting:

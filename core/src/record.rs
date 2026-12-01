@@ -28,6 +28,7 @@ use std::time::Instant;
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 use serde_json::{Value, json};
 
+use crate::call::Call;
 use crate::live::In;
 use crate::models::RATE;
 use crate::proto::{Message, Out};
@@ -50,6 +51,7 @@ pub struct Settings {
     pub path: String,
     pub ear: Option<Sender<In>>,
     pub chunks: bool,
+    pub call: Option<Arc<Call>>, // the call that wants to know what the speakers play, if this records them
 }
 
 /// Start recording. Called on the main thread, which lasts as long as we do: the program is told to stop when
@@ -91,6 +93,9 @@ fn pump(mut from: UnixStream, file: File, settings: &Settings, hushed: &AtomicBo
     let mut got = 0usize; // samples so far
     let pass_on = |saved: &mut Opus, chunk: Vec<u8>| -> io::Result<()> {
         saved.write(&chunk)?;
+        if let Some(call) = &settings.call {
+            call.played(&chunk);
+        }
         if let Some(ear) = &settings.ear {
             let _ = ear.send(In::Push(chunk.clone()));
         }

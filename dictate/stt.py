@@ -79,13 +79,16 @@ class Live:
     WHOLE = False
     pushed = ()  # (nothing pushed waits here: it's passed straight on)
 
-    def __init__(self, wav_path=None, on_text=None, on_preview=None, pause=None):
+    def __init__(self, wav_path=None, on_text=None, on_preview=None, pause=None, call=None, who=None):
+        """call, who: the Call it's an ear of, and whose ("me" or "them"): what it hears goes there, in
+        dictate-core, and reaches Dictate through the call, not through on_text and on_preview."""
         self.on_text, self.on_preview, self.events = on_text, on_preview, queue.Queue()
         self.thread = threading.Thread(target=self._heard, daemon=True)
         self.thread.start()
         self.ear = core.ear(lambda head, block: self.events.put((head, block)), whole=self.WHOLE,
-                            path=str(wav_path) if wav_path else None, pause=pause, text=bool(on_text),
-                            preview=PREVIEW if on_preview else None, piece=getattr(self, "PIECE", None))
+                            path=str(wav_path) if wav_path else None, pause=pause, text=bool(on_text or call),
+                            preview=PREVIEW if on_preview or call else None, piece=getattr(self, "PIECE", None),
+                            call=call.id if call else None, who=who)
 
     def _heard(self):
         while (event := self.events.get()) is not None:
@@ -125,6 +128,40 @@ class Live:
         self.events.put(None)  # (everything heard came before the answer: it's all taken in before we return)
         self.thread.join()
         return text
+
+
+class Call:
+    """A call being transcribed, in dictate-core (core/src/call.rs): what its ears (Live(call=, who=)) hear is
+    worked out there into who said what: the microphone's stretches cut at their short pauses, without the
+    speakers' echoes; the speakers' split between voices. heard(head, prints) is given each event, on core.py's
+    reader thread (it mustn't wait for dictate-core): "heard" and "settled" (parts of a stretch, and prints: a
+    voiceprint for each part whose "voice" is true, in order) and "preview". voices, segmenter: whether those
+    models are there."""
+
+    def __init__(self, heard, voices=True, segmenter=True):
+        self.heard = heard
+        self.id = core.listen(self._event)
+        core.ask("call", call=self.id, voices=voices, segmenter=segmenter)
+
+    def _event(self, head, block):
+        if head["event"] != "gone":  # (dictate-core stopped: whoever's recording says so, see osio.Recorder)
+            self.heard(head, np.frombuffer(block, np.float32).reshape(-1, 192))
+
+    def know(self, known):
+        """The voices heard long enough to tell words apart by: {voice: unit vector}."""
+        core.send({"op": "known", "call": self.id, "known": [[v, np.asarray(c).tolist()] for v, c in known.items()]})
+
+    def played(self, chunk):
+        """More of what the speakers play (16-bit samples), when no osio.Recorder(call=) records them."""
+        core.send({"op": "played", "call": self.id}, bytes(chunk))
+
+    def end(self):
+        """Once its ears have finished: returns when everything heard has been given to heard()."""
+        try:
+            core.ask("end_call", call=self.id)
+        except core.Gone:
+            log.warning("dictate-core stopped before the call ended: what it hadn't sent yet is lost")
+        core.forget(self.id)
 
 
 class Whole(Live):

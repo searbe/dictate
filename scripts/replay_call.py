@@ -3,10 +3,11 @@
 python scripts/replay_call.py "data/transcripts/<stem>" [out.md]
 
 Takes a transcript's two recordings (`<stem> them.ogg` and `<stem> me.ogg`, while they're kept) and feeds them
-through transcript.Session as a call would be heard (stt.Live, speaker voices, the echo check), then writes the
-new transcript to out.md (by default a temporary file; never over the original) and prints who was heard, for how
-long and how alike their voices are. Use it to see what a change to stt.py, voices.py, echo.py or transcript.py
-does to a real call. Topics and the summary aren't made (no model is loaded). Remembered voices are only used
+through transcript.Session as a call would be heard (dictate-core's ears and call, speaker voices, the echo
+check), ten times as fast as it was said, then writes the new transcript to out.md (by default a temporary file;
+never over the original) and prints who was heard, for how long and how alike their voices are. Use it to see
+what a change to core/src, voices.py or transcript.py does to a real call.
+Topics and the summary aren't made (no model is loaded). Remembered voices are only used
 with --remembered (they're read, never changed)."""
 import sys
 import tempfile
@@ -22,18 +23,21 @@ dictate.bootstrap(gui=False)
 import numpy as np
 import soundfile
 
-from dictate import echo, stt, summary, topics, transcript, voices
+from dictate import stt, summary, topics, transcript, voices
+
+FASTER = 10  # times as fast as it was said (dictate-core keeps the speakers' last two minutes: it has to keep up)
 
 
 def session(stem, out, remembered=()):
     """A Session as Session() makes one, without its recorders, model or timers."""
     s = transcript.Session.__new__(transcript.Session)
     s.started, s.t0, s.on_change = datetime.strptime(Path(stem).name, transcript.STAMP), time.monotonic(), lambda: None
-    s.path, s.heard, s.voices, s.known, s.band = Path(out), [], voices.Voices(remembered), {}, (0.0, 0.0)
-    s.previewing, s.echo, s.muted = {}, echo.Echo(), {who: [] for who, _ in transcript.SOURCES}
+    s.path, s.heard, s.voices, s.pending = Path(out), [], voices.Voices(remembered), set()
+    s.previewing, s.muted = {}, {who: [] for who, _ in transcript.SOURCES}
     s.paused = s.stopped = s.asking = s.deleted = False
+    s.resumed = s.added = 0.0
     s.topics, s.asked, s.summary = topics.Topics(), set(), summary.Summary()
-    s.start_settling()
+    s.call = stt.Call(s.from_core, voices=True, segmenter=voices.segmenter_available())
     return s
 
 
@@ -48,18 +52,18 @@ def replay(stem, them, me, out, remembered=()):
     stt.load()
     lock = threading.Lock()
     transcript.GLib.idle_add = lambda f, *a: (lock.acquire(), f(*a), lock.release()) and False  # (no GTK loop here)
-    echo.KEEP = len(them)  # (the speakers are given all at once, not as they play: keep all of it)
     s = session(stem, out, remembered)
     voices.remembering = lambda: False  # (so nothing is written beside out.md)
-    s.echo.played(samples(them))
-    s.recent = transcript.Recent(len(them) / stt.RATE + 1)  # (all of it: it's given at once, not as it plays)
-    s.recent.add(samples(them))
-    for who, audio in (("them", them), ("me", me)):
-        live = stt.Live(pause=transcript.PAUSE, on_text=lambda *heard, who=who: s.hear(who, *heard))
-        live.push(samples(audio))
+    ears = {who: stt.Live(pause=transcript.PAUSE, call=s.call, who=who) for who in ("them", "me")}
+    for at in range(0, max(len(them), len(me)), stt.RATE):  # a second at a time, as it was said
+        s.call.played(samples(them[at:at + stt.RATE]))
+        ears["them"].push(samples(them[at:at + stt.RATE]))
+        ears["me"].push(samples(me[at:at + stt.RATE]))
+        time.sleep(1 / FASTER)
+    for live in ears.values():
         live.finish()
     s.stopped = True
-    s.finish_settling()
+    s.call.end()
     s.now = lambda: len(them) / stt.RATE
     s.save()
     return s
