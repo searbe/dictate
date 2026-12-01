@@ -165,6 +165,42 @@ def test_a_quick_reply_between_someones_sentences_is_the_other_voices_with_the_r
 
 @needs_models
 @pytest.mark.models
+@pytest.mark.parametrize("language", ["de", "es", "fr"])
+def test_dictate_core_splits_a_stretch_between_voices_exactly_as_here(tmp_path, language):
+    """core/src/voices.rs's turns and by_word were ported from the ones here: on two real voices (the model's
+    samples, an English speaker and another) taking turns without a pause, each cuts the stretch in the same
+    places and gives the parts to the same voices."""
+    import soundfile
+
+    from conftest import MODELS
+    from dictate import core, stt
+    one = soundfile.read(str(sample_speech(tmp_path / "one.wav")), dtype="float32")[0]
+    other, rate = soundfile.read(str(MODELS / f"parakeet/test_wavs/{language}.wav"), dtype="float32")
+    other = np.interp(np.arange(0, len(other), rate / 16000), np.arange(len(other)), other).astype(np.float32)
+    stretch = np.concatenate([one, other[:len(other) // 2], one, other])
+    words = stt.words(stt._recognise(stretch))
+    known = {3: voices.voiceprint(one), 7: voices.voiceprint(other)}
+
+    cut = []
+    for narrow in (False, True):
+        here = voices.turns(stretch, narrow)
+        there = core.ask("turns", stretch.tobytes(), narrow=narrow)[0]["turns"]
+        assert len(here) == len(there) and np.allclose(here, there, atol=1e-6)
+        cut.append(len(here))
+
+        here = voices.by_word(stretch, words, known, narrow)
+        there = core.ask("by_word", stretch.tobytes(), narrow=narrow, words=[[float(t), w] for t, w in words],
+                         known=[[v, c.tolist()] for v, c in known.items()])[0]["parts"]
+        assert [who for *_, who in here] == [who for *_, who in there]
+        cut.append(len(here))
+        assert np.allclose([(a, b) for a, b, *_ in here], [(a, b) for a, b, *_ in there], atol=1e-6)
+        assert all(float(np.dot(v, w)) > 0.9999 for (_, _, v, _), (_, _, w, _) in zip(here, there))
+    assert max(cut[0], cut[2]) > 1  # (there were changes of voice to compare; word by word too, but for the
+    assert max(cut[1], cut[3]) > 2 or language == "fr"  # French speaker, unlike either known voice as a whole)
+
+
+@needs_models
+@pytest.mark.models
 def test_finding_where_the_voice_changes_does_not_keep_the_rest_of_dictate_waiting(tmp_path):
     """The segmentation model takes seconds for a minute of speech (and through sherpa-onnx's Python, kept every
     other thread waiting meanwhile): in dictate-core, Dictate's threads (its window, the ones reading the

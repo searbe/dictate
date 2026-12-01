@@ -269,6 +269,222 @@ impl Voices {
     }
 }
 
+const SLICE: f64 = 1.5; // seconds: the slices turns() compares,
+const STEP: f64 = 0.5; // and how far apart they start
+/// The voice changes where before and after are less similar than this.
+fn change(narrow: bool) -> f64 {
+    if narrow { 0.6 } else { 0.45 }
+}
+const WINDOW: f64 = 0.8; // seconds: by_word's windows,
+const HOP: f64 = 0.2; // and how far apart they start
+const BRIEF: f64 = 0.7; // seconds: a run of a word or two shorter than this is another voice only if it's a sentence
+const RATE: f64 = 16000.0;
+
+/// start, start + step, ... below stop (as numpy.arange).
+fn range(start: f64, stop: f64, step: f64) -> Vec<f64> {
+    (0..((stop - start) / step).ceil().max(0.0) as usize).map(|i| start + i as f64 * step).collect()
+}
+
+fn sum(prints: &[Print]) -> Print {
+    let mut total = vec![0.0; prints.first().map_or(0, Vec::len)];
+    for print in prints {
+        total.iter_mut().zip(print).for_each(|(t, x)| *t += x);
+    }
+    total
+}
+
+fn mean(prints: &[&Print]) -> Print {
+    let mut total = vec![0.0; prints.first().map_or(0, |p| p.len())];
+    for print in prints {
+        total.iter_mut().zip(print.iter()).for_each(|(t, x)| *t += x / prints.len() as f64);
+    }
+    total
+}
+
+fn between(samples: &[f32], from: f64, to: f64) -> &[f32] {
+    let at = |seconds: f64| ((seconds * RATE) as isize).clamp(0, samples.len() as isize) as usize;
+    &samples[at(from)..at(to).max(at(from))]
+}
+
+/// The parts of a stretch spoken by one voice each (the whole of it, mostly), in seconds: found from
+/// voiceprints (print: of a piece of sound) of short overlapping slices, cut where before and after differ.
+pub fn turns(samples: &[f32], narrow: bool, print: &dyn Fn(&[f32]) -> Print) -> Vec<(f64, f64)> {
+    let seconds = samples.len() as f64 / RATE;
+    if seconds < 2.0 * SLICE {
+        return vec![(0.0, seconds)];
+    }
+    let starts = range(0.0, seconds - SLICE + 1e-6, STEP);
+    let prints: Vec<Print> = starts.iter().map(|t| print(between(samples, *t, t + SLICE))).collect();
+    let apart = (SLICE / STEP).round() as usize; // slices this many apart don't overlap
+
+    // slices a..b: the cut points (as slices), each with a slice or more either side
+    fn split(prints: &[Print], a: usize, b: usize, apart: usize, narrow: bool, cuts: &mut Vec<usize>) {
+        let (mut best, mut at) = (1.0, None);
+        for k in a + apart..b {
+            // cut where slice k starts: before it, the slices that end by then
+            let (before, after) = (sum(&prints[a..k - apart + 1]), sum(&prints[k..b]));
+            let similar = dot(&before, &after) / (norm(&before) * norm(&after));
+            if similar < best {
+                (best, at) = (similar, Some(k));
+            }
+        }
+        if let Some(at) = at.filter(|_| best < change(narrow)) {
+            split(prints, a, at - apart + 1, apart, narrow, cuts); // left: slices ending by the cut
+            cuts.push(at);
+            split(prints, at, b, apart, narrow, cuts);
+        }
+    }
+    let mut cuts = Vec::new();
+    split(&prints, 0, starts.len(), apart, narrow, &mut cuts);
+
+    // to the tenth of a second: where the slice before and the slice after differ most
+    let exact = |cut: f64| {
+        let mut near: Vec<f64> =
+            range(cut - STEP, cut + STEP + 1e-6, 0.1).into_iter().filter(|c| SLICE <= *c && *c <= seconds - SLICE).collect();
+        if near.is_empty() {
+            near.push(cut);
+        }
+        let (mut best, mut least) = (near[0], f64::INFINITY);
+        for c in near {
+            let similar = dot(&print(between(samples, c - SLICE, c)), &print(between(samples, c, c + SLICE)));
+            if similar < least {
+                (best, least) = (c, similar);
+            }
+        }
+        best
+    };
+    let mut edges = vec![0.0];
+    edges.extend(cuts.into_iter().map(|k| exact(starts[k])));
+    edges.push(seconds);
+    edges.windows(2).map(|pair| (pair[0], pair[1])).collect()
+}
+
+/// A part of a stretch said by one voice: from, to (seconds), its voiceprint, and whose it is, if told.
+pub type Part = (f64, f64, Print, Option<usize>);
+
+/// The parts of a stretch spoken by one voice each, told apart a word at a time by which of the known voices
+/// (two or more, each heard KNOWN seconds or more) it sounds most like, in short windows around it; the voice
+/// is None if it's long enough to tell (SHORT) and like none of them: someone new, for Voices to find. Catches
+/// a "yeah" or a quick reply between someone's sentences, which turns() (comparing 1.5 s slices, with no idea
+/// who's who) can't. A run of a word or two that isn't a sentence of its own (BRIEF) stays with the voice
+/// around it: one word's window often hears its neighbours.
+pub fn by_word(
+    samples: &[f32], words: &[(f64, String)], known: &[(usize, Print)], narrow: bool, print: &dyn Fn(&[f32]) -> Print,
+) -> Vec<Part> {
+    let seconds = samples.len() as f64 / RATE;
+    if words.is_empty() || seconds < WINDOW {
+        return vec![(0.0, seconds, print(samples), None)]; // (it's whoever it sounds like as a whole)
+    }
+    let whole = print(samples);
+    let closest = known.iter().map(|(_, centre)| dot(centre, &whole)).fold(f64::NEG_INFINITY, f64::max);
+    if seconds >= SHORT && closest < same(narrow) {
+        return vec![(0.0, seconds, whole, None)];
+    }
+    let mids = range(WINDOW / 2.0, (seconds - WINDOW / 2.0).max(WINDOW / 2.0) + 1e-6, HOP);
+    let prints: Vec<Print> = mids.iter().map(|m| print(between(samples, m - WINDOW / 2.0, m + WINDOW / 2.0))).collect();
+    let nearest = |to: f64| {
+        (0..mids.len()).min_by(|a, b| (mids[*a] - to).abs().total_cmp(&(mids[*b] - to).abs())).unwrap_or(0)
+    };
+    let starts: Vec<f64> = words.iter().map(|(t, _)| *t).collect();
+    let mut ends: Vec<f64> = starts[1..].to_vec();
+    ends.push(seconds);
+    let mut who: Vec<usize> = Vec::new(); // each word's voice (its place in known)
+    for (t, e) in starts.iter().zip(&ends) {
+        let mid = (t + e.min(t + 0.6)) / 2.0; // (a word's end isn't given: the next one's start, or 0.6 s on at most)
+        let mut near: Vec<&Print> =
+            mids.iter().zip(&prints).filter(|(m, _)| (*m - mid).abs() <= (WINDOW / 2.0).max(HOP)).map(|(_, p)| p).collect();
+        if near.is_empty() {
+            near.push(&prints[nearest(mid)]);
+        }
+        let around = mean(&near);
+        let (mut best, mut most) = (0, f64::NEG_INFINITY);
+        for (k, (_, centre)) in known.iter().enumerate() {
+            let similar = dot(&around, centre);
+            if similar > most {
+                (best, most) = (k, similar);
+            }
+        }
+        who.push(best);
+    }
+
+    let ends_sentence = |word: &str| word.trim_end().ends_with(['.', '?', '!']);
+    loop {
+        // a brief run that isn't a sentence of its own joins the voice before it (or after, first)
+        let mut runs: Vec<(usize, usize, usize)> = vec![(who[0], 0, 1)];
+        for i in 1..who.len() {
+            if who[i] == runs.last().unwrap().0 {
+                runs.last_mut().unwrap().2 = i + 1;
+            } else {
+                runs.push((who[i], i, i + 1));
+            }
+        }
+        let mut changed = false;
+        if runs.len() > 1 {
+            for (k, (_, a, b)) in runs.iter().enumerate() {
+                let brief = b - a <= 2 || ends[b - 1] - starts[*a] < BRIEF;
+                let sentence = (*a == 0 || ends_sentence(&words[a - 1].1)) && (*b == words.len() || ends_sentence(&words[b - 1].1));
+                if brief && !sentence {
+                    let other = if k > 0 { runs[k - 1].0 } else { runs[k + 1].0 };
+                    who[*a..*b].fill(other);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut edges = vec![0usize];
+    for i in 1..who.len() {
+        if who[i] != who[i - 1] {
+            // a change of voice: at the end of a sentence, if one's within two words of it
+            let from = (edges.last().unwrap() + 1).max(i.saturating_sub(2));
+            let sentence = (from..who.len().min(i + 3)).filter(|j| ends_sentence(&words[j - 1].1)).min_by_key(|j| j.abs_diff(i));
+            edges.push(sentence.unwrap_or(i));
+        }
+    }
+    edges.sort();
+    edges.dedup();
+    let mut voice: Vec<usize> = Vec::new(); // each part's: most of its words'
+    for (k, i) in edges.iter().enumerate() {
+        let theirs = &who[*i..edges.get(k + 1).copied().unwrap_or(who.len())];
+        let mut most = (0, 0);
+        for candidate in 0..known.len() {
+            let count = theirs.iter().filter(|w| **w == candidate).count();
+            if count > most.1 {
+                most = (candidate, count);
+            }
+        }
+        voice.push(most.0);
+    }
+    let keep: Vec<usize> = (0..edges.len()).filter(|k| *k == 0 || voice[*k] != voice[k - 1]).collect(); // (two the same: one)
+    let (edges, voice): (Vec<usize>, Vec<usize>) = keep.iter().map(|k| (edges[*k], voice[*k])).unzip();
+    let mut parts = Vec::new();
+    for (k, i) in edges.iter().enumerate() {
+        let a = if k == 0 { 0.0 } else { starts[*i] - 0.01 }; // just before the word that starts the part
+        let b = if k == edges.len() - 1 { seconds } else { starts[edges[k + 1]] - 0.01 };
+        let vector = if edges.len() == 1 {
+            whole.clone()
+        } else if b - a >= SHORT {
+            print(between(samples, a, b))
+        } else {
+            let mut inside: Vec<&Print> = mids.iter().zip(&prints).filter(|(m, _)| **m >= a && **m <= b).map(|(_, p)| p).collect();
+            if inside.is_empty() {
+                inside.push(&prints[nearest((a + b) / 2.0)]);
+            }
+            mean(&inside)
+        };
+        let length = match norm(&vector) {
+            0.0 => 1.0,
+            length => length,
+        };
+        parts.push((a, b, vector.iter().map(|x| x / length).collect(), Some(known[voice[k]].0)));
+    }
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

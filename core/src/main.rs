@@ -137,6 +137,23 @@ fn main() {
                 let labels: Vec<String> = ids.iter().map(|part| found.label(*part)).collect();
                 answer(json!({"of": ofs, "labels": labels}), Vec::new());
             })),
+            // (for checking voices.rs's turns and by_word against what they were ported from)
+            "turns" | "by_word" => drop(thread::spawn(move || {
+                let models = models();
+                let print = |sound: &[f32]| models.voiceprint(sound).iter().map(|x| *x as f64).collect::<Vec<f64>>();
+                let numbers = |value: &Value| -> Vec<f64> { value.as_array().into_iter().flatten().filter_map(Value::as_f64).collect() };
+                let narrow = head["narrow"].as_bool().unwrap_or(false);
+                let samples = floats(&block);
+                if head["op"] == "turns" {
+                    return answer(json!({"turns": voices::turns(&samples, narrow, &print)}), Vec::new());
+                }
+                let words: Vec<(f64, String)> = head["words"].as_array().into_iter().flatten()
+                    .map(|w| (w[0].as_f64().unwrap_or(0.0), w[1].as_str().unwrap_or("").to_string())).collect();
+                let known: Vec<(usize, Vec<f64>)> = head["known"].as_array().into_iter().flatten()
+                    .map(|k| (k[0].as_u64().unwrap_or(0) as usize, numbers(&k[1]))).collect();
+                let parts = voices::by_word(&samples, &words, &known, narrow, &print);
+                answer(json!({"parts": parts}), Vec::new());
+            })),
             // (for checking echo.rs against what it was ported from: tests/test_echo.py)
             "echoes" => drop(thread::spawn(move || {
                 let played = head["played"].as_u64().unwrap_or(0) as usize;
