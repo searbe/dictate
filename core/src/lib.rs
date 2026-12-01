@@ -1,15 +1,24 @@
 //! Dictate's engine: recording, speech-to-text, voices, the transcript of a call, the language model. Used by
 //! dictate-core (main.rs: the program the Python app talks to) and by the app itself (app/).
-/// A line in the log (our error output, which is Dictate's: the journal), written whole: in pieces, as
-/// eprintln! writes it, it lands in the middle of a line Dictate is writing.
+/// A line in the log (our error output: the journal), e.g. "14:02:07.315 app: quitting: Quit chosen from the
+/// menu". Written whole: in pieces, as eprintln! writes it, it lands in the middle of a line another part of
+/// Dictate is writing.
 #[macro_export]
 macro_rules! log {
-    ($($part:tt)*) => {{
-        use std::io::Write;
-        let _ = std::io::stderr().write_all((format!($($part)*) + "\n").as_bytes());
-    }};
+    ($($part:tt)*) => {
+        $crate::log_line(&format!($($part)*))
+    };
 }
 
+#[doc(hidden)]
+pub fn log_line(text: &str) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let (mut local, seconds) = (unsafe { std::mem::zeroed::<libc::tm>() }, now.as_secs() as libc::time_t);
+    unsafe { libc::localtime_r(&seconds, &mut local) };
+    let line = format!("{:02}:{:02}:{:02}.{:03} {text}\n", local.tm_hour, local.tm_min, local.tm_sec, now.subsec_millis());
+    let _ = std::io::stderr().write_all(line.as_bytes());
+}
 
 pub mod call;
 pub mod echo;
