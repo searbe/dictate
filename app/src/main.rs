@@ -2,6 +2,8 @@
 //! program built here runs here and can place its windows (tests/test_running_dictate.py); the Python app is
 //! still the one that's used.
 mod harness;
+#[allow(dead_code)] // (until the capsule and the tray are here to show it)
+mod menu;
 mod xwin;
 
 use gtk::prelude::*;
