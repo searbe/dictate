@@ -5,7 +5,8 @@ as it worked out where a voice changed, 3 s at a time: on 2026-12-01 a call lost
 
 Started when first needed, and again if it's gone; it stops when Dictate does (its input closes). ask() sends a
 request and waits for its answer; send() doesn't wait. What an ear (stt.Live) hears, and what happens to a
-recording (osio.Recorder), comes back as events, passed to its heard(head, block) on the reader's thread.
+recording (osio.Recorder), comes back as events, passed to its heard(head, block) on the reader's thread. If
+dictate-core stops by itself (it crashed), each is told so with a last event, "gone": nothing more will come.
 Messages are as core/src/proto.rs says."""
 import itertools
 import json
@@ -100,6 +101,9 @@ class Core:
             for slot in list(self.waiting.values()):  # (whoever's waiting for this one: Gone)
                 if slot[2] is proc:
                     slot[0].set()
+            listeners, self.ears = list(self.ears.values()), {}  # (its ears and recordings went with it)
+            for heard in listeners:
+                heard({"event": "gone"}, b"")
 
 
 core = Core()

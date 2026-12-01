@@ -153,6 +153,36 @@ print(sum(got) / 32000, sum(lost), len(lost), soundfile.info({str(tmp_path / 'r.
     assert heard == pytest.approx(1.0 + lost, abs=0.01) and saved == pytest.approx(heard, abs=0.05)
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux records with pw-record")
+def test_a_recording_says_so_if_dictate_core_stops_by_itself(tmp_path):
+    """dictate-core records a call: if it crashes, whoever was recording is told at once (and stopping the
+    recording afterwards doesn't wait for something that's gone)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "pw-record").write_text("#!/bin/sh\nexec sleep 60\n")
+    (bin_dir / "pw-record").chmod(0o755)
+    code = f"""
+import sys, time
+sys.path.insert(0, {str(ROOT)!r})
+from dictate import core, osio, stt
+gone = []
+live = stt.Live(pause=1.2, on_text=lambda *heard: None)
+rec = osio.Recorder()
+rec.start({str(tmp_path / 'r.ogg')!r}, live=live, on_gone=lambda: gone.append(time.monotonic()))
+time.sleep(0.5)
+killed = time.monotonic()
+core.core.proc.kill()
+time.sleep(1)
+rec.stop()
+live.finish()
+print(len(gone), gone[0] - killed < 0.5)
+"""
+    ran = subprocess.run([str(VENV_PY), "-c", code], capture_output=True, text=True, timeout=30,
+                         env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+
+    assert ran.stdout.split() == ["1", "True"], ran.stderr
+
+
 def _running(pid):
     try:
         return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"

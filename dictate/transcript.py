@@ -448,6 +448,8 @@ class Session:
 
     def __init__(self, on_change=lambda: None, mic=None):
         self.on_sound = lambda: None
+        self.on_gone = lambda: None  # on the GTK thread, once: it's no longer being recorded (dictate-core stopped)
+        self.gone = False
         self.on_lost = lambda seconds: None  # on the GTK thread: LOST seconds of it weren't recorded (see _lost)
         self.lost, self.say_lost = 0.0, LOST  # seconds of either recording that didn't arrive (silence instead:
         # osio.Recorder), and how many before it's next said
@@ -484,7 +486,8 @@ class Session:
             rec.start(path, speakers=speakers, echo_cancel=not speakers, mic=mic, live=live,
                       on_audio=(lambda chunk: (self.echo.played(chunk), self.recent.add(chunk))) if speakers else None,
                       on_sound=lambda: GLib.idle_add(lambda: self.on_sound() and False),
-                      on_move=live.anew, on_lost=lambda seconds: GLib.idle_add(self._lost, seconds))
+                      on_move=live.anew, on_lost=lambda seconds: GLib.idle_add(self._lost, seconds),
+                      on_gone=lambda: GLib.idle_add(self._gone))
             self.recorders.append(rec)
             self.recordings.append(path)
             self.lives.append(live)
@@ -492,6 +495,11 @@ class Session:
 
     def now(self):
         return time.monotonic() - self.t0
+
+    def _gone(self):
+        if not self.gone and not self.stopped:  # (each recording says so: once is enough)
+            self.gone = True
+            self.on_gone()
 
     def _lost(self, seconds):
         """Said at LOST seconds lost in all, then each time that's doubled: again while it carries on, but not

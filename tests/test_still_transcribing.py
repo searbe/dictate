@@ -183,6 +183,28 @@ def test_sound_that_never_reached_dictate_is_said_once_enough_is_lost(start):
     assert "About 13 seconds of sound" in app.wait_for("notified", after=mark)["body"]
 
 
+def test_if_the_recorder_stops_by_itself_the_transcript_is_saved_and_a_new_one_started_and_it_says_so(start):
+    app = recording(start)
+    app.hear("Said before it stopped.")
+    eventually(lambda: "Said before it stopped." in (app.transcript_file() or ""))
+    mark = app.mark()
+
+    app.send("recorder_gone")
+
+    note = app.wait_for("notified", after=mark)
+    assert note["title"] == "⚠ Dictate's recorder stopped and was started again"
+    assert "A new transcript has been started" in note["body"] and note["actions"] == ["Show transcript"]
+    assert app.happened("recording", after=mark, speakers=True) and transcribing(app)  # recording again
+    assert "Said before it stopped." not in (app.transcript_file() or "")  # in a transcript of its own
+
+    mark = app.mark()
+    app.send("recorder_gone")  # again, straight away: it isn't started a third time
+
+    note = app.wait_for("notified", after=mark)
+    assert note["title"] == "⚠ Dictate stopped recording this call" and "nothing is being recorded now" in note["body"]
+    eventually(lambda: not transcribing(app))
+
+
 def test_stop_now_on_the_paused_alert_stops_it(start):
     app = recording(start, env={"DICTATE_TEST_QUIET": "1"})
     app.hear("That's everything, thanks.")

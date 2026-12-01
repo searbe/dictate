@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
 
 QUIET = 300  # seconds with nothing added to a transcript before it's paused
 FLASH = 3.0  # seconds the icons flash for after a sound while a transcript is paused for being quiet
+AGAIN = 120  # seconds: a recorder that stops by itself twice within this isn't started a third time
 QUIET_CHECK = 30  # seconds between checks (and updates of the tray icon's tooltip)
 PRUNE_EVERY = 600  # seconds between deletions of recordings older than their setting
 TERMINALS = ("konsole", "terminal", "kitty", "alacritty", "wezterm", "foot", "ghostty", "yakuake")  # Linux paste
@@ -75,6 +76,7 @@ class App:
         self.session = None  # the call being transcribed
         self.hub = None  # the Dictate window, while open
         self.reminder = None  # the reminder that a transcript is still being recorded, while it's shown
+        self.gone_at = -AGAIN  # when dictate-core last stopped by itself mid-call (time.monotonic)
         self.toasting = None  # the capsule's toast (design.Toast), while it's shown
         self.flash_until = 0.0  # while the icons flash: until when
 
@@ -402,6 +404,7 @@ class App:
         session.on_change = lambda: (self.transcripts_changed(), self.show_state())
         session.on_sound = self.sound_while_paused
         session.on_lost = self.say_lost
+        session.on_gone = lambda: self.recording_gone(session)
         GLib.timeout_add(int(QUIET_CHECK * 1000), self.check_quiet, session)
         self.microphone.follow(session.mic_recorder())  # (moved to another microphone, if it changes meanwhile)
         self.menu.transcribing(True)
@@ -448,6 +451,29 @@ class App:
             log.info("transcribing: paused, nothing added for %d s", QUIET)
             self.say_paused()
         return True
+
+    def recording_gone(self, session):
+        """dictate-core stopped by itself mid-call (it crashed), and both recordings with it: save the transcript
+        so far and carry on in a new one, and say so in a notification that stays. If the one before went the
+        same way less than AGAIN seconds ago, it isn't started again (it would only go on doing it)."""
+        if session is not self.session:
+            return
+        again = time.monotonic() - self.gone_at < AGAIN
+        self.gone_at = time.monotonic()
+        log.warning("transcribing: dictate-core stopped: %s", "not started again" if again else "starting again")
+        self.stop_transcribing()
+        if not again:
+            self.start_transcribing()
+        carried_on = bool(self.session)
+        osio.notify("⚠ Dictate stopped recording this call" if not carried_on
+                    else "⚠ Dictate's recorder stopped and was started again",
+                    ("What was transcribed until now is saved. " +
+                     ("A new transcript has been started: a few seconds of the call between the two are missing. "
+                      if carried_on else
+                      "It stopped twice in a row, so it hasn't been started again: nothing is being recorded now. "
+                      "Take notes, and restart Dictate to try again. ") +
+                     "Dictate's log says why: journalctl --user -g dictate-core"),
+                    [("show", "Show transcript")], lambda key: self.show_transcripts(recording=carried_on))
 
     def say_lost(self, seconds):
         """Some of the call didn't reach Dictate (seconds of it so far: see transcript.Session._lost for how

@@ -58,8 +58,9 @@ REAL_SPEECH, REAL_SPEAKERS = os.environ.get("DICTATE_TEST_SPEECH"), os.environ.g
 
 class Recorder:
     def start(self, path, speakers=False, live=None, on_audio=None, echo_cancel=False, mic=None,
-              on_sound=lambda: None, on_move=lambda: None, on_lost=lambda seconds: None):
+              on_sound=lambda: None, on_move=lambda: None, on_lost=lambda seconds: None, on_gone=lambda: None):
         self.speakers, self.on_move, self.on_sound, self.hushed = speakers, on_move, on_sound, False
+        self.on_gone = on_gone
         if live is not None:
             hushes["speakers" if speakers else "mic"] = self
             losses["speakers" if speakers else "mic"] = on_lost
@@ -336,6 +337,12 @@ def cmd_sound(source, loud=True):
 def cmd_lose(source, seconds):
     """The recorder of source ("mic" or "speakers") finds seconds of sound didn't arrive."""
     losses[source](seconds)
+
+
+def cmd_recorder_gone():
+    """dictate-core stops by itself (it crashed): each recording it was making says so."""
+    for rec in list(hushes.values()):
+        rec.on_gone()
 
 
 def cmd_flashing():

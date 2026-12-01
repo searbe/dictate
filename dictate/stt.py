@@ -91,6 +91,8 @@ class Live:
         while (event := self.events.get()) is not None:
             head, samples = event[0], np.frombuffer(event[1], np.float32)
             try:
+                if head["event"] == "gone":
+                    continue  # (dictate-core stopped: whoever's recording says so, see osio.Recorder)
                 if head["event"] == "text":
                     self.on_text(head["start"], head["end"], head["text"], samples, [tuple(w) for w in head["words"]])
                 else:
