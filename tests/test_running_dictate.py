@@ -211,8 +211,11 @@ def test_run_at_startup_adds_a_login_entry_that_starts_dictate_and_removes_it_ag
     app.send("menu", path=["Run at startup"])
 
     exec_line = next(line for line in entry.read_text().splitlines() if line.startswith("Exec="))
-    python, script = [Path(p) for p in exec_line[5:].strip('"').split('" "')]
-    assert python.exists() and script == ROOT / "dictate.py"
+    if os.environ.get("DICTATE_TEST_APP") == "rust":  # the program itself
+        assert Path(exec_line[5:].strip('"')) == ROOT / "target/release/dictate"
+    else:
+        python, script = [Path(p) for p in exec_line[5:].strip('"').split('" "')]
+        assert python.exists() and script == ROOT / "dictate.py"
     icon = next(line for line in entry.read_text().splitlines() if line.startswith("Icon="))[5:]
     assert icon == str(ROOT / "dictate/icon.png") and Path(icon).exists()  # Dictate's own icon
     assert {"label": "Run at startup", "ticked": True} in app.send("menu_items")["items"]
