@@ -35,7 +35,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::os::fd::FromRawFd;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
@@ -73,7 +73,7 @@ fn main() {
             })
             .clone()
     };
-    let mut ears: HashMap<u64, Sender<live::In>> = HashMap::new();
+    let mut ears: HashMap<u64, live::Ear> = HashMap::new();
     let mut recordings: HashMap<u64, record::Recording> = HashMap::new();
     let mut calls: HashMap<u64, Arc<call::Call>> = HashMap::new();
     let llm = llm::Server::new();
@@ -144,15 +144,12 @@ fn main() {
                     preview: head["preview"].as_f64().map(|p| p as f32),
                     piece: (head["piece"].as_f64().unwrap_or(live::PIECE as f64) * models::RATE as f64) as usize,
                 };
-                let (inbox, from) = channel();
-                ears.insert(ear, inbox);
-                let out = out.clone();
-                thread::spawn(move || live::run(models(), settings, from, out));
+                ears.insert(ear, live::Ear::start(models, settings));
             }
-            "push" => drop(ears.get(&ear).map(|to| to.send(live::In::Push(block)))),
-            "anew" => drop(ears.get(&ear).map(|to| to.send(live::In::Anew))),
+            "push" => drop(ears.get(&ear).map(|ear| ear.push(block))),
+            "anew" => drop(ears.get(&ear).map(live::Ear::anew)),
             "finish" => match ears.remove(&ear) {
-                Some(to) => drop(to.send(live::In::Finish(head["id"].clone()))),
+                Some(ear) => drop(thread::spawn(move || answer(json!({"text": ear.finish()}), Vec::new()))),
                 None => answer(json!({"text": ""}), Vec::new()),
             },
             // (for checking voices.rs against what it was ported from: tests/test_voice_grouping.py)
@@ -296,7 +293,7 @@ fn main() {
                     id: rec,
                     program: strings(&head["program"]),
                     path: head["path"].as_str().unwrap_or("").into(),
-                    ear: ears.get(&ear).cloned(),
+                    ear: ears.get(&ear).map(live::Ear::sender),
                     chunks: head["chunks"].as_bool().unwrap_or(false),
                     call: calls.get(&call).cloned(),
                 };

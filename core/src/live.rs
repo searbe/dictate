@@ -17,14 +17,12 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
 use sherpa_onnx::VoiceActivityDetector;
 
 use crate::models::{LEAD, Models, PAUSE, RATE, WINDOW};
-use crate::proto::{Message, Out};
 
 const HOLDS: f32 = 600.0; // seconds of sound the detector keeps
 const PREVIEW_PAUSE: f32 = 0.25; // seconds: a preview is built from the stretch's pieces between pauses this short
@@ -39,8 +37,8 @@ pub enum In {
     /// 20 times quieter than a webcam's) sounds like background to it, and isn't transcribed at all. What's
     /// being said when it moves is ended there and transcribed; times carry on from the start.
     Anew,
-    /// Recording has stopped (a file is complete): the answer, to the request with this id, is the whole text.
-    Finish(Value),
+    /// Recording has stopped (a file is complete): the whole text is sent back.
+    Finish(Sender<String>),
 }
 
 /// What an ear hears, as it's heard (times in seconds from the start).
@@ -62,9 +60,8 @@ pub struct Settings {
     pub piece: usize, // a dictation's (samples)
 }
 
-struct Ear {
+struct Hearing {
     models: Arc<Models>,
-    out: Out,
     settings: Settings,
     detector: VoiceActivityDetector,
     data: Option<u64>,     // where in the file the samples not yet read start
@@ -88,11 +85,48 @@ struct Ear {
     finishing: bool,
 }
 
-pub fn run(models: Arc<Models>, settings: Settings, inbox: Receiver<In>, out: Out) {
+/// An ear, listening on a thread of its own, as whoever started it holds it: push() it sound (if it isn't
+/// following a file), say anew() when the microphone changes, and finish() for the whole text.
+#[derive(Clone)]
+pub struct Ear {
+    to: Sender<In>,
+}
+
+impl Ear {
+    /// Start listening. models: the models, loaded when the thread starts (it can take a second).
+    pub fn start(models: impl FnOnce() -> Arc<Models> + Send + 'static, settings: Settings) -> Self {
+        let (to, inbox) = channel();
+        std::thread::spawn(move || run(models(), settings, inbox));
+        Self { to }
+    }
+
+    /// More sound: bytes of 16-bit mono samples.
+    pub fn push(&self, samples: Vec<u8>) {
+        let _ = self.to.send(In::Push(samples));
+    }
+
+    pub fn anew(&self) {
+        let _ = self.to.send(In::Anew);
+    }
+
+    /// Where a recorder sends what it hears (record.rs).
+    pub fn sender(&self) -> Sender<In> {
+        self.to.clone()
+    }
+
+    /// Recording has stopped (a file is complete): transcribe what's left; the whole text ("" if the ear's
+    /// gone). Everything it heard has gone to its sink by the time this returns.
+    pub fn finish(&self) -> String {
+        let (answer, text) = channel();
+        let _ = self.to.send(In::Finish(answer));
+        text.recv().unwrap_or_default()
+    }
+}
+
+fn run(models: Arc<Models>, settings: Settings, inbox: Receiver<In>) {
     let detector = models.detector(settings.pause.unwrap_or(PAUSE), HOLDS);
-    let mut ear = Ear {
+    let mut ear = Hearing {
         models,
-        out,
         settings,
         detector,
         data: None,
@@ -133,9 +167,8 @@ pub fn run(models: Arc<Models>, settings: Settings, inbox: Receiver<In>, out: Ou
             }
         }
         let new = if ear.settings.path.is_some() { ear.read() } else { Some(pushed) };
-        if let Some(id) = finish {
-            let text = ear.finish(new);
-            let _ = ear.out.send(Message { head: json!({"id": id, "text": text}), block: Vec::new() });
+        if let Some(answer) = finish {
+            let _ = answer.send(ear.finish(new));
             return;
         }
         if let Some(new) = new {
@@ -145,7 +178,7 @@ pub fn run(models: Arc<Models>, settings: Settings, inbox: Receiver<In>, out: Ou
     }
 }
 
-impl Ear {
+impl Hearing {
     /// What's been written to the file since last time, or None if there's none yet.
     fn read(&mut self) -> Option<Vec<u8>> {
         let mut file = File::open(self.settings.path.as_ref()?).ok()?; // (not created yet, perhaps)

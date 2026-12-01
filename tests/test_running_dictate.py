@@ -193,6 +193,7 @@ def test_the_gtk_4_app_built_here_runs_here():
     # GTK 4 can't put a window somewhere or say where it is: app/src/xwin.rs does, through X11 (the capsule
     # is put back where you left it, and its toasts beside it)
     assert "at Some((300, 200))" in ran.stdout and "moved to Some((420, 260))" in ran.stdout, ran.stdout
+    assert "on top: Some(true)" in ran.stdout, ran.stdout  # above a window opened and brought forward after it
 
 
 def _running(pid):

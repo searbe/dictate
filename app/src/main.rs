@@ -17,15 +17,23 @@ fn main() -> glib::ExitCode {
         xwin::hints(&window, "UTILITY", true, true);
         xwin::move_to(&window, 300, 200);
         window.present();
+        window.connect_map(|window| xwin::keep_above(window, true, true));
+        xwin::keep_above(&window, true, true);
         println!("shown with GTK {}.{}.{}", gtk::major_version(), gtk::minor_version(), gtk::micro_version());
         if std::env::args().any(|arg| arg == "--once") {
             let (app, window) = (app.clone(), window.clone());
             glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
                 println!("at {:?}", xwin::position(&window));
                 xwin::move_to(&window, 420, 260);
+                // another app's window, opened and brought forward after ours: ours stays above it
+                let other = gtk::Window::builder().title("Another window").default_width(600).default_height(400).build();
+                other.present();
+                std::mem::forget(other);
                 let (app, window) = (app.clone(), window.clone());
                 glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
                     println!("moved to {:?}", xwin::position(&window));
+                    println!("on top: {:?}", xwin::on_top(&window));
+                    println!("states: {:?}", xwin::states(&window));
                     app.quit();
                 });
             });
