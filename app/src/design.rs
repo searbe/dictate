@@ -170,7 +170,8 @@ fn scheme_of(value: u32) -> Option<Scheme> {
 
 /// What's inside a D-Bus variant, however many variants it's wrapped in (the portal's Read wraps it twice).
 fn unwrapped(mut value: gtk::glib::Variant) -> gtk::glib::Variant {
-    while let Some(inner) = value.as_variant() {
+    while value.is_type(gtk::glib::VariantTy::VARIANT) {
+        let Some(inner) = value.as_variant() else { break };
         value = inner;
     }
     value
