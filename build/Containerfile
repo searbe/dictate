@@ -1,0 +1,4 @@
+# What cargo.sh builds dictate-core in: Rust, a C compiler, cmake (libopus is built from
+# source and linked in) and GTK 4's headers (the app links the system's GTK 4).
+FROM docker.io/library/rust:1-trixie
+RUN apt-get update && apt-get install -y --no-install-recommends cmake libgtk-4-dev && rm -rf /var/lib/apt/lists/*

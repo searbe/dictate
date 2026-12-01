@@ -183,6 +183,15 @@ print(len(gone), gone[0] - killed < 0.5)
     assert ran.stdout.split() == ["1", "True"], ran.stderr
 
 
+@needs_session
+def test_the_gtk_4_app_built_here_runs_here():
+    """app/ (Rust, GTK 4) is what Dictate's window, capsule and tray are moving to: so far, proof that a GTK 4
+    program built in the build container shows a window on this machine's GTK 4."""
+    ran = subprocess.run([str(ROOT / "target/release/dictate"), "--once"], capture_output=True, text=True, timeout=20)
+
+    assert ran.returncode == 0 and ran.stdout.startswith("shown with GTK 4."), ran.stderr
+
+
 def _running(pid):
     try:
         return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"

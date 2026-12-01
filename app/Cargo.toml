@@ -1,0 +1,9 @@
+[package]
+name = "dictate"
+version = "0.1.0"
+edition = "2024"
+description = "Dictate: the app (its window, capsule and tray, in GTK 4). So far it only proves GTK 4 works here."
+license = "MIT"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11" }

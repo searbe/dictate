@@ -95,7 +95,7 @@ Each setup script installs into this folder and nothing anywhere else, and is sa
 - `models/`: Parakeet TDT 0.6B v3 (~2.5 GB, speech), Silero VAD, TitaNet small (40 MB, voices), pyannote segmentation (6 MB, where voices change), and Qwen3.5 4B (~2.7 GB, CPU) and 9B (~5.7 GB, GPU) for refinement.
 - `bin/llama/`: a llama.cpp release (Vulkan on Linux/Windows, Metal on macOS), used for refinement.
 - `.venv/`: Python packages.
-- `core/target/`: `dictate-core`, built from `core/`.
+- `target/`: `dictate-core`, built from `core/`.
 - `data/`: your dictations, recordings, transcripts, settings, refinements and vocabulary.
 
 Delete the folder to remove the app completely.

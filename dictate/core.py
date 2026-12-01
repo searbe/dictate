@@ -19,7 +19,7 @@ from . import ROOT
 
 log = logging.getLogger(__name__)
 
-PROGRAM = ROOT / "core/target/release/dictate-core"
+PROGRAM = ROOT / "target/release/dictate-core"
 MODELS = ROOT / "models"
 
 
