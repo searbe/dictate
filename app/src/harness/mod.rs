@@ -703,7 +703,18 @@ impl Test {
             }
             "screenshot" => {
                 let (window, path) = (or_fail!(window()), text("path").unwrap_or_default());
-                later(200, move || reply(widgets::screenshot(&window, &path).map(|()| json!({}))));
+                // (tried again for a second if nothing's drawn at that moment: between two frames, say)
+                let tries = Rc::new(RefCell::new(10));
+                glib::timeout_add_local(Duration::from_millis(100), move || {
+                    *tries.borrow_mut() -= 1;
+                    match widgets::screenshot(&window, &path) {
+                        Err(_) if *tries.borrow() > 0 => glib::ControlFlow::Continue,
+                        taken => {
+                            reply(taken.map(|()| json!({})));
+                            glib::ControlFlow::Break
+                        }
+                    }
+                });
                 Answer::Later
             }
             "opacity" => {
