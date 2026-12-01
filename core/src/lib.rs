@@ -34,4 +34,6 @@ pub mod refine;
 pub mod refinements;
 pub mod settings;
 pub mod store;
+pub mod summary;
+pub mod topics;
 pub mod voices;
