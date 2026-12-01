@@ -43,7 +43,7 @@ pub const FLASH: Duration = Duration::from_secs(3); // the icons flash for after
 pub const AGAIN: Duration = Duration::from_secs(120); // a recorder that stops by itself twice within this isn't started a third time
 pub const PRUNE_EVERY: u32 = 600; // seconds between deletions of recordings older than their setting
 const TERMINALS: [&str; 8] = ["konsole", "terminal", "kitty", "alacritty", "wezterm", "foot", "ghostty", "yakuake"];
-pub const TRANSCRIBE: &str = "Transcribe a call";
+pub const TRANSCRIBE: &str = "Transcribe this computer";
 pub const STOP_TRANSCRIBING: &str = "Stop transcribing";
 
 /// How long things take, which the tests shorten.

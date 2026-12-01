@@ -529,7 +529,7 @@ impl Test {
                 done
             }
             "hear" | "hear_so_far" => {
-                let Some(session) = app.session() else { return Answer::Now(Err("nothing is being transcribed".into())) };
+                let Some(session) = app.session() else { return done }; // (nothing's listening: nothing's heard)
                 let who = if text("source").as_deref() == Some("mic") { "me" } else { "them" };
                 let (length, said) = (args["length"].as_f64().unwrap_or(1.0), text("text").unwrap_or_default());
                 let end = session.now() - args["ago"].as_f64().unwrap_or(0.0);

@@ -84,7 +84,7 @@ impl Hub {
         side.append(&name);
         wide_only.push(name.upcast());
         let nav = d::classes(gtk::ListBox::new(), &["nav"]);
-        let voices = dictate_core::paths::models().join("titanet_small.onnx").exists();
+        let voices = app.ports.speech.sources().voices(); // (without the voice model there are none to list)
         for (key, title, icon) in PAGES {
             if key == "voices" && !voices {
                 continue;

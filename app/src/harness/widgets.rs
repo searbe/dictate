@@ -177,11 +177,10 @@ pub fn screenshot(window: &gtk::Window, path: &str) -> Result<(), String> {
 
 /// Let GTK catch up with what's just been done (as the tests' Python side waits for things to settle).
 pub fn pump() {
-    let context = glib::MainContext::default();
-    for _ in 0..3 {
-        while context.pending() {
-            context.iteration(false);
-        }
+    // (for a moment at most: with something always waiting, a timer or the next frame, it would never end)
+    let (context, until) = (glib::MainContext::default(), std::time::Instant::now() + std::time::Duration::from_millis(5));
+    while context.pending() && std::time::Instant::now() < until {
+        context.iteration(false);
     }
 }
 
