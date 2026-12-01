@@ -194,7 +194,7 @@ window.dictate paned.before-panel > separator:hover {
 .topic-card .caption { color: ${text_3}; }
 ${topics}
 /* HUDs (a GTK 4 window can have no margin: the card has it, for its shadow) */
-window.hud-window { background: transparent; box-shadow: none; border: none; }
+window.hud-window, window.capsule-window { background: transparent; box-shadow: none; border: none; }
 .hud { background-color: ${hud}; border: 1px solid ${line_strong}; border-radius: ${r_lg}px; color: ${text};
   box-shadow: inset 0 1px ${highlight}, 0 8px 24px ${shadow}; padding: 16px; margin: 16px; ${size_body} }
 .hud.warning-edge { border-color: ${warning_weak}; }
