@@ -165,7 +165,13 @@ impl App {
         let saved = Arc::new(SavedCalls { model: ports.model.clone(), folders: transcripts::Folders { transcripts: folders.transcripts.clone(), mixes: folders.mixes.clone() } });
         let waiting = Waiting::new(ports.gpu.clone().as_gpu(), saved, folders.waiting(), Box::new(|| on_main(|app| app.waiting_changed())));
         let cutter = transcripts::Folders { transcripts: folders.transcripts.clone(), mixes: folders.mixes.clone() };
-        let playback = Playback::new(ports.player.clone(), Box::new(move |path, start, end, out| cutter.cut(path, start, end, out)), &dictate_core::playback::folder());
+        let playback = Playback::new(ports.player.clone(), Box::new(move |path, start, end, out| {
+            // (the tests' long call: preparing its playback takes a while)
+            if let Some(seconds) = std::env::var("DICTATE_TEST_SLOW_CUT").ok().and_then(|seconds| seconds.parse::<f64>().ok()) {
+                std::thread::sleep(Duration::from_secs_f64(seconds));
+            }
+            cutter.cut(path, start, end, out)
+        }), &dictate_core::playback::folder());
 
         let app = Rc::new(App {
             gtk: gtk.clone(),

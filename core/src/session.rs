@@ -570,7 +570,14 @@ impl Session {
         // (slices on the GPU only: the smaller model's would be rough, and they can wait for the final pass)
         let slice = if gpu { state.summary.slice_due(&lines) } else { None };
         let summary_due = state.summary.due(&lines, now - state.last_summary, slow);
+        // (merging is only asked of the larger model, and with enough topics: otherwise it's put off till it's
+        // next due, without the model being "asked" at all, which would keep the switch back to the GPU waiting)
+        let merge_now = merge_due && !asking && !topics_due && state.topics.topics.len() >= topics::MERGE_FROM && gpu;
         drop(state);
+        if merge_due && !asking && !topics_due && !merge_now {
+            self.state.lock().unwrap().last_merge = now;
+        }
+        let merge_due = merge_now;
         if asking {
         } else if topics_due {
             self.ask(|session| {

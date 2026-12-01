@@ -1137,7 +1137,10 @@ pub fn test_scroll(to: Option<Value>, by_user: bool) -> Value {
 /// Where the split panes' dividers are: [{"x", "y", "height", "position"}] on screen, left to right.
 pub fn test_panes() -> Vec<Value> {
     let Some(page) = last() else { return Vec::new() };
-    let (ox, oy) = crate::xwin::position(&page.win).unwrap_or((0, 0));
+    let (mut ox, mut oy) = crate::xwin::position(&page.win).unwrap_or((0, 0));
+    // (the window's own corner is inside its X11 window by the room GTK leaves around it for its shadow)
+    let (shadow_x, shadow_y) = gtk::prelude::NativeExt::surface_transform(&page.win);
+    (ox, oy) = (ox + shadow_x as i32, oy + shadow_y as i32);
     let mut out = Vec::new();
     for paned in [&page.outer, &page.inner] {
         let Some(corner) = paned.compute_point(&page.win, &gtk::graphene::Point::new(0.0, 0.0)).filter(|_| paned.is_mapped()) else { continue };
