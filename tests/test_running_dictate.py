@@ -75,6 +75,84 @@ def test_a_recorder_never_outlives_dictate_even_if_it_crashes(tmp_path, kind):
     assert not _running(recorder)
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux records with pw-record")
+def test_what_is_recorded_while_dictate_is_too_busy_to_read_it_is_not_lost(tmp_path):
+    """pw-record throws away what it can't write, and a transcript's times are counted in the samples that
+    arrive: lose some and they're behind the clock for good. (A stand-in pw-record here, that writes 10 s of
+    samples at once, as pw-record does without waiting, to a Dictate that reads none of it for the first second.)"""
+    bin_dir, lost = tmp_path / "bin", tmp_path / "lost"
+    bin_dir.mkdir()
+    (bin_dir / "pw-record").write_text(f"""#!{sys.executable}
+import os, time
+os.set_blocking(1, False)
+lost = 0
+for _ in range(320000 // 160):
+    try:
+        os.write(1, bytes(160))
+    except BlockingIOError:
+        lost += 160
+open({str(lost)!r}, "w").write(str(lost))
+time.sleep(60)
+""")
+    (bin_dir / "pw-record").chmod(0o755)
+    code = f"""
+import sys, time
+sys.path.insert(0, {str(ROOT)!r})
+from dictate import osio
+got = []
+def on_audio(chunk):
+    if not got:
+        time.sleep(1)
+    got.append(len(chunk))
+rec = osio.Recorder()
+rec.start({str(tmp_path / 'r.ogg')!r}, on_audio=on_audio)
+time.sleep(3)
+rec.stop()
+print(sum(got))
+"""
+    ran = subprocess.run([str(VENV_PY), "-c", code], capture_output=True, text=True, timeout=30,
+                         env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+
+    assert (lost.read_text(), ran.stdout.strip()) == ("0", "320000"), ran.stderr
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux records with pw-record")
+def test_a_recording_that_stops_arriving_for_a_while_keeps_to_the_clock(tmp_path):
+    """Samples that never come (lost before they reach Dictate) are made up with silence, and Dictate is told how
+    much: a time in the recording, counted in samples, stays that long after it began. (A stand-in pw-record:
+    half a second of samples, nothing for 2.5 s, then half a second a tenth at a time.)"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "pw-record").write_text(f"""#!{sys.executable}
+import os, time
+os.write(1, bytes(16000))
+time.sleep(2.5)
+for _ in range(5):
+    os.write(1, bytes(3200))
+    time.sleep(0.1)
+time.sleep(60)
+""")
+    (bin_dir / "pw-record").chmod(0o755)
+    code = f"""
+import sys, time
+sys.path.insert(0, {str(ROOT)!r})
+from dictate import osio
+got, lost = [], []
+rec = osio.Recorder()
+rec.start({str(tmp_path / 'r.ogg')!r}, on_audio=lambda chunk: got.append(len(chunk)), on_lost=lost.append)
+time.sleep(4)
+rec.stop()
+import soundfile
+print(sum(got) / 32000, sum(lost), len(lost), soundfile.info({str(tmp_path / 'r.ogg')!r}).duration)
+"""
+    ran = subprocess.run([str(VENV_PY), "-c", code], capture_output=True, text=True, timeout=30,
+                         env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+
+    heard, lost, times, saved = map(float, ran.stdout.split())
+    assert 1.9 <= lost <= 2.6 and times == 1, ran.stderr  # (short by what's still within osio.GAP of the clock)
+    assert heard == pytest.approx(1.0 + lost, abs=0.01) and saved == pytest.approx(heard, abs=0.05)
+
+
 def _running(pid):
     try:
         return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"

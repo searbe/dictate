@@ -136,3 +136,37 @@ def test_a_quick_reply_between_someones_sentences_is_the_other_voices_with_the_r
     said = [(who, "".join(w for t, w in words if a <= t < b).strip()) for a, b, _, who in parts]
     whole = "Ask not what your country can do for you. Ask what you can do for your country."
     assert said == [("one", whole), ("other", "Ask not what your country can do for you."), ("one", whole)]
+
+
+@needs_models
+@pytest.mark.models
+def test_finding_where_the_voice_changes_does_not_keep_the_rest_of_dictate_waiting(tmp_path):
+    """The segmentation model keeps Python to itself while it works (seconds, for a minute of speech): in a
+    process of its own, Dictate's other threads (its window, the ones reading the recordings) carry on."""
+    import threading
+    import time
+    import wave
+    with wave.open(str(sample_speech(tmp_path / "speech.wav"))) as w:
+        speech = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+    minute = np.tile(speech, 60 * 16000 // len(speech) + 1)[:60 * 16000]
+    voices.changes(minute)  # (starts it, loads the model)
+    waits, done = [], threading.Event()
+
+    def other():
+        while not done.is_set():
+            before = time.monotonic()
+            time.sleep(0.005)
+            waits.append(time.monotonic() - before)
+    threading.Thread(target=other, daemon=True).start()
+
+    began = time.monotonic()
+    found = voices.changes(minute)
+    took = time.monotonic() - began
+    done.set()
+
+    assert found == voices._changes(minute)  # the same as worked out here
+    assert max(waits) < took / 2  # (worked out here, they'd wait for all of it)
+
+    voices._elsewhere.kill()  # gone (it crashed, say): started again
+    voices._elsewhere.wait()
+    assert voices.changes(minute) == found

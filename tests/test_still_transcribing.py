@@ -148,6 +148,41 @@ def test_resume_carries_on_and_it_is_paused_again_only_after_another_while(start
     app.wait_window(PAUSED, timeout=5)
 
 
+def test_it_is_not_paused_for_being_quiet_while_what_is_said_is_being_added_behind_the_clock(start):
+    """A transcript's times are counted in the sound that arrived: if they've fallen behind the clock, what's
+    added still counts as added now, not as long ago as its times say."""
+    app = recording(start, env={"DICTATE_TEST_QUIET": "2"})
+    for _ in range(8):
+        time.sleep(0.5)
+        app.send("hear", text="Still talking.", source="speakers", ago=30)
+
+    assert PAUSED not in app.send("windows")["titles"]
+
+
+def test_sound_that_never_reached_dictate_is_said_once_enough_is_lost(start):
+    """In a desktop notification with a button, so it stays until it's dismissed; again each time twice as much
+    is lost."""
+    app = recording(start)
+    mark = app.mark()
+
+    app.send("lose", source="mic", seconds=2)
+    time.sleep(0.3)
+    assert not app.happened("notified", after=mark)  # (a moment's: not worth saying)
+
+    app.send("lose", source="speakers", seconds=4)
+
+    note = app.wait_for("notified", after=mark)
+    assert note["title"] == "⚠ Some of this call isn't being recorded" and note["actions"] == ["Show transcript"]
+    assert "About 6 seconds of sound so far didn't reach Dictate" in note["body"]
+
+    mark = app.mark()
+    app.send("lose", source="speakers", seconds=4)
+    time.sleep(0.3)
+    assert not app.happened("notified", after=mark)  # (10 s: not twice as much yet)
+    app.send("lose", source="speakers", seconds=3)
+    assert "About 13 seconds of sound" in app.wait_for("notified", after=mark)["body"]
+
+
 def test_stop_now_on_the_paused_alert_stops_it(start):
     app = recording(start, env={"DICTATE_TEST_QUIET": "1"})
     app.hear("That's everything, thanks.")

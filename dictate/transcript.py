@@ -40,6 +40,7 @@ FOLDER = DATA / "transcripts"
 SOURCES = (("me", False), ("them", True))  # who, recorded from the speakers
 NAMES = {"me": "Me", "them": "Them"}
 JOIN = 10  # seconds: a stretch this soon after the same person's last one continues their paragraph
+LOST = 5.0  # seconds of a call not recorded (lost on their way to Dictate) before it first says so
 PAUSE = 1.2  # seconds of silence that end a stretch: transcribed whole, more around each word makes it clearer
 PIECE = 0.4  # but who said it is worked out between its shorter pauses, where people usually take turns
 ECHO = 0.6  # share of a stretch's words also heard through the speakers at the same time, for it to be an echo
@@ -448,6 +449,9 @@ class Session:
 
     def __init__(self, on_change=lambda: None, mic=None):
         self.on_sound = lambda: None
+        self.on_lost = lambda seconds: None  # on the GTK thread: LOST seconds of it weren't recorded (see _lost)
+        self.lost, self.say_lost = 0.0, LOST  # seconds of either recording that didn't arrive (silence instead:
+        # osio.Recorder), and how many before it's next said
         FOLDER.mkdir(parents=True, exist_ok=True)
         self.started, self.t0, self.on_change = datetime.now().replace(microsecond=0), time.monotonic(), on_change
         while (FOLDER / f"{self.started:{STAMP}}.md").exists():  # another started within the same second
@@ -463,6 +467,7 @@ class Session:
         self.muted = {who: [] for who, _ in SOURCES}  # [start, end] (end None: still muted)
         self.paused = self.stopped = self.deleted = False
         self.resumed = 0.0  # when it was last resumed
+        self.added = 0.0  # when something kept was last added to it
         self.topics, self.asked, self.asking, self.last_topics = topics.Topics(), set(), False, self.now()
         self.last_merge = self.now()
         self.summary, self.last_summary = summary.Summary(), self.now()
@@ -480,7 +485,7 @@ class Session:
             rec.start(path, speakers=speakers, echo_cancel=not speakers, mic=mic, hush=self.hush,
                       on_audio=(lambda chunk, push=live.push: (self.echo.played(chunk), self.recent.add(chunk),
                                                                push(chunk))) if speakers else live.push,
-                      on_move=live.anew)
+                      on_move=live.anew, on_lost=lambda seconds: GLib.idle_add(self._lost, seconds))
             self.recorders.append(rec)
             self.recordings.append(path)
             self.lives.append(live)
@@ -488,6 +493,14 @@ class Session:
 
     def now(self):
         return time.monotonic() - self.t0
+
+    def _lost(self, seconds):
+        """Said at LOST seconds lost in all, then each time that's doubled: again while it carries on, but not
+        every few seconds."""
+        self.lost += seconds
+        if self.lost >= self.say_lost:
+            self.say_lost = 2 * self.lost
+            self.on_lost(self.lost)
 
     def hear(self, who, start, end, text, samples=None, words=None):
         """A stretch of speech has been transcribed (on Live's thread, where it's split between voices too:
@@ -525,6 +538,9 @@ class Session:
             else:
                 vid = self.voices.voice(*voice) if voice else None
             self.heard.append((*stretch, vid))
+        them = [h for h in self.heard if h[0] == "them"]
+        if any(not self.left_out(*stretch, them) for stretch, _ in heard):
+            self.added = self.now()
         if self.voices:
             self.known = self.voices.told_apart()  # (for hear(), on Live's thread: a new dict, never changed)
         self.previewing.pop(who, None)  # now transcribed whole
@@ -689,8 +705,10 @@ class Session:
             tidy()
 
     def quiet_for(self):
-        """Seconds since anything was last added to the transcript (or since it started, or was last resumed)."""
-        return self.now() - max([self.resumed, *(end for _, _, end, _, _ in self.kept())])
+        """Seconds since anything was last added to the transcript (or since it started, or was last resumed).
+        By the clock, not by the times of what was said: those are counted in samples, and fall behind the clock
+        if any are lost."""
+        return self.now() - max(self.resumed, self.added)
 
     # --- topics ---
     def lines(self):

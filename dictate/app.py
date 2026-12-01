@@ -401,6 +401,7 @@ class App:
         self.session = session
         session.on_change = lambda: (self.transcripts_changed(), self.show_state())
         session.on_sound = self.sound_while_paused
+        session.on_lost = self.say_lost
         GLib.timeout_add(int(QUIET_CHECK * 1000), self.check_quiet, session)
         self.microphone.follow(session.mic_recorder())  # (moved to another microphone, if it changes meanwhile)
         self.menu.transcribing(True)
@@ -447,6 +448,18 @@ class App:
             log.info("transcribing: paused, nothing added for %d s", QUIET)
             self.say_paused()
         return True
+
+    def say_lost(self, seconds):
+        """Some of the call didn't reach Dictate (seconds of it so far: see transcript.Session._lost for how
+        often this is said): a desktop notification that stays until it's dismissed, as it mustn't be missed."""
+        log.warning("transcribing: %.0f s of the call so far weren't recorded", seconds)
+        much = f"{round(seconds)} seconds" if seconds < 90 else f"{round(seconds / 60)} minutes"
+        osio.notify("⚠ Some of this call isn't being recorded",
+                    f"About {much} of sound so far didn't reach Dictate, so it's "
+                    "missing from the transcript and the recording. The transcript's times are still right. If "
+                    "the call matters, take notes too. Dictate's log says each time more is lost: "
+                    "journalctl --user -g recording:", [("show", "Show transcript")],
+                    lambda key: self.show_transcripts(recording=True))
 
     def say_paused(self):
         """Say a transcript has been paused for being quiet, with Resume and Stop now: beside the capsule, or in

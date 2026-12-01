@@ -38,6 +38,7 @@ def event(kind, **fields):
 speech = {"next": None}  # what the user will say during the next recording
 heard = {}  # recording path -> what was said during it
 ears = []  # the transcriptions following a recording as it's made (transcribe mode), newest last
+losses = {}  # "mic" or "speakers": the on_lost of the recorder streaming it (transcribe mode)
 hushes = {}  # "mic" or "speakers": the hush of the recorder streaming it (transcribe mode)
 microphones = []  # the microphones connected: [(name, description)], the default one first
 
@@ -57,10 +58,11 @@ REAL_SPEECH, REAL_SPEAKERS = os.environ.get("DICTATE_TEST_SPEECH"), os.environ.g
 
 class Recorder:
     def start(self, path, speakers=False, on_audio=None, echo_cancel=False, mic=None, hush=None,
-              on_move=lambda: None):
+              on_move=lambda: None, on_lost=lambda seconds: None):
         self.speakers, self.on_move = speakers, on_move
         if hush:
             hushes["speakers" if speakers else "mic"] = hush
+            losses["speakers" if speakers else "mic"] = on_lost
         real = REAL_SPEAKERS if speakers else REAL_SPEECH
         audio = bytes(3200)  # what the microphone or speakers give: silence, or the speech
         if real:
@@ -300,12 +302,13 @@ def now():
     return time.monotonic() - app.session.t0
 
 
-def cmd_hear(text, source, length=1.0, voice="them"):
+def cmd_hear(text, source, length=1.0, voice="them", ago=0.0):
     """Someone (voice) says text through the speakers (source "speakers"), or into the microphone ("mic"),
-    while Dictate is transcribing: it's heard as a stretch of speech that has just ended."""
+    while Dictate is transcribing: it's heard as a stretch of speech that has just ended (or, its times fallen
+    behind the clock, as one that ended ago seconds ago)."""
     for live in reversed(ears):
         if getattr(live, "source", None) == source:
-            end = now()
+            end = now() - ago
             return live.on_text(end - length, end, text, ("voice", voice))  # may have begun before the recording
 
 
@@ -321,6 +324,11 @@ def cmd_sound(source, loud=True):
     "speakers"): whether it's saved as silence instead."""
     samples = (np.sin(np.arange(1600) / 5) * (8000 if loud else 30)).astype(np.int16)
     return {"hushed": hushes[source](samples.tobytes())}
+
+
+def cmd_lose(source, seconds):
+    """The recorder of source ("mic" or "speakers") finds seconds of sound didn't arrive."""
+    losses[source](seconds)
 
 
 def cmd_flashing():

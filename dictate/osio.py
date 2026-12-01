@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -222,7 +223,9 @@ class Chord:
 
 
 if LINUX:
+    import fcntl
     import selectors
+    import termios
 
     import evdev
     from evdev import ecodes as e
@@ -337,10 +340,32 @@ if LINUX:
         return sorted(mics, key=lambda m: m[0] != default)
 
     _recordings = itertools.count()
+    # pw-record's samples reach us through a socket that holds this many bytes of them (at least a minute, as
+    # pw-record writes them) while we're too busy to read: a voice model can keep Python for over a second at a
+    # time. pw-record throws away what it can't write, and the transcript's times, counted in samples, fall
+    # behind the clock for good. A pipe holds 2 s, and only 0.25 s once the user's programs have 64 MB of pipes
+    # between them (fs.pipe-user-pages-soft), and can't be made larger then: on 2026-12-01, with a pipe of
+    # 0.25 s, a call lost 1.3 s of every 5 to 10, was 5 minutes behind after 40, and was paused for being quiet
+    # though it wasn't (xdg-desktop-portal had 638 pipes open).
+    HELD = 4 << 20
+    GAP = 1.0  # seconds a recording may be behind the clock before the difference is made up with silence
+
+
+    def _read(sock, n):
+        """The next n bytes from sock (fewer only at its end), waiting for them."""
+        parts = []
+        while n and (part := sock.recv(n)):
+            parts.append(part)
+            n -= len(part)
+        return b"".join(parts)
+
+    def _waiting(sock):
+        """How many bytes sock holds, not yet read."""
+        return int.from_bytes(fcntl.ioctl(sock, termios.FIONREAD, bytes(4)), sys.byteorder)
 
     class Recorder:
         def start(self, path, speakers=False, on_audio=None, echo_cancel=False, mic=None, hush=None,
-                  on_move=lambda: None):
+                  on_move=lambda: None, on_lost=lambda seconds: None):
             """Record the microphone (mic: its name from microphones(); None, the default one), or (speakers)
             whatever this computer is playing: PipeWire's monitor of the default output (still heard while the
             output is muted). Into a WAV file; or, with on_audio, into an Ogg Opus file (about a tenth of the
@@ -348,7 +373,11 @@ if LINUX:
             thread). echo_cancel: the microphone with what the speakers are playing taken out of it (see
             _echo_cancelled), where PipeWire can. hush(chunk), with on_audio: True to save and pass on silence
             instead of that chunk (it's still heard by hush). A microphone's recording can be moved to another
-            microphone as it's recorded (move); on_move() then, on the thread that moved it."""
+            microphone as it's recorded (move); on_move() then, on the thread that moved it. With on_audio, the
+            recording keeps to the clock: if samples don't come (lost on their way, or none while PipeWire moves
+            the stream), then once it's GAP seconds short the difference is made up with silence, saved and
+            passed on like the rest, and on_lost(seconds) says how much (on the recorder's thread). So a time in
+            the recording, counted in samples, is that long after it began, however long it runs."""
             self.canceller, self.stream = None, None  # self.stream: the PipeWire node that reads the microphone
             self.on_move = on_move
             if speakers:
@@ -366,12 +395,30 @@ if LINUX:
             import numpy as np
             import soundfile
             out = soundfile.SoundFile(path, "w", RATE, 1, format="OGG", subtype="OPUS")
-            self.proc = subprocess.Popen([*cmd, "--raw", "-"], stdout=subprocess.PIPE, **TIED)
+            ours, theirs = socket.socketpair()  # not a pipe: see HELD
+            theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, HELD)
+            self.proc = subprocess.Popen([*cmd, "--raw", "-"], stdout=theirs, **TIED)
+            theirs.close()
 
             def pump():
-                with out:
-                    while chunk := self.proc.stdout.read(RATE // 5):  # 0.1 s of samples
-                        chunk = chunk[:len(chunk) // 2 * 2]
+                began, got, piece = None, 0, RATE // 5  # (0.1 s of samples)
+                with out, ours:
+                    while chunk := _read(ours, piece):
+                        now = time.monotonic()  # (read before what's waiting: if we're held up between the two,
+                        chunk = chunk[:len(chunk) // 2 * 2]  # more is waiting, and it only looks less behind)
+                        if began is None:
+                            began = now - len(chunk) / 2 / RATE
+                        short = now - began - (got + (len(chunk) + _waiting(ours)) // 2) / RATE
+                        if short > GAP:
+                            log.warning("recording: %.1f s of %s didn't arrive: silence instead", short,
+                                        "the speakers" if speakers else "the microphone")
+                            for at in range(0, int(short * RATE) * 2, piece):
+                                silence = bytes(min(piece, int(short * RATE) * 2 - at))
+                                out.write(np.frombuffer(silence, np.int16))
+                                on_audio(silence)
+                            got += int(short * RATE)
+                            on_lost(short)
+                        got += len(chunk) // 2
                         if hush and hush(chunk):
                             chunk = bytes(len(chunk))
                         out.write(np.frombuffer(chunk, np.int16))
