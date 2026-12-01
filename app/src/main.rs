@@ -40,6 +40,9 @@ fn only_instance() -> std::net::TcpListener {
 fn main() -> glib::ExitCode {
     // KDE Wayland: under XWayland a window can be positioned and kept on top (the capsule needs both).
     unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+    // SteamOS's own input method for GTK 4 opens Steam's on-screen keyboard whenever a text box takes the
+    // keyboard (it runs `steam steam://open/keyboard`): GTK's plain one doesn't.
+    unsafe { std::env::set_var("GTK_IM_MODULE", "gtk-im-context-simple") };
     let args: Vec<String> = std::env::args().collect();
     let light = args.iter().any(|arg| arg == "--light");
     let once = args.iter().any(|arg| arg == "--once");
