@@ -14,10 +14,16 @@ class Dictate:
     def __init__(self, home, data, llama, env=None):
         self.home, self.data, self.events, self.logs, self.next_id, self.ended = home, data, [], [], 0, False
         self.changed = threading.Condition()
-        self.proc = subprocess.Popen([sys.executable, str(HERE / "app.py")], stdin=subprocess.PIPE,
+        # the Python app with the hardware stood in for (app.py), or, with DICTATE_TEST_APP=rust, the Rust one,
+        # which stands in for it itself (app/src/harness): the same tests say what either does
+        rust = os.environ.get("DICTATE_TEST_APP") == "rust"
+        root = HERE.parents[1]
+        program = [str(root / "target/release/dictate")] if rust else [sys.executable, str(HERE / "app.py")]
+        self.proc = subprocess.Popen(program, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                      env={**os.environ, "HOME": str(home), "DICTATE_DATA": str(data),
-                                          "DICTATE_TEST_LLAMA": str(llama), **(env or {})})
+                                          "DICTATE_TEST_LLAMA": str(llama), "DICTATE_TEST": "1",
+                                          "DICTATE_ROOT": str(root), **(env or {})})
         threading.Thread(target=self._read, daemon=True).start()
         self.wait_for("ready", timeout=30)
 

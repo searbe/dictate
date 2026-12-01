@@ -20,7 +20,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio};
 
 pub use diff::{REWRITE, diff_markup, similarity};
-pub use hud::{Hud, Rect, Toast, ToastSpec, blur_behind, grayscale, place_beside, place_centred, rounded_region};
+pub use hud::{Hud, Rect, Toast, ToastSpec, blur_behind, grayscale, place_beside, place_centred, rounded_region, toast_seconds};
 pub use icons::{ICON_SIZES, ICONS, Icon, app_icon, draw_app_icon, draw_icon, round_rect, save_app_icon, source};
 pub use tokens::{
     FADE, FONT, HOVER, MORPH, PULSE, R_FULL, R_LG, R_MD, R_SM, R_XS, SPACE, Scheme, TYPE, animations, ease, rgba,

@@ -179,3 +179,96 @@ pub fn pump() {
         }
     }
 }
+
+/// Select the row that says this in whichever list has it.
+pub fn select(root: &impl IsA<gtk::Widget>, row: &str) -> Result<(), String> {
+    for list in of_kind::<gtk::ListBox>(root) {
+        if let Some(found) = labelled::<gtk::ListBoxRow>(&list, row).first() {
+            list.select_row(Some(found));
+            return Ok(());
+        }
+    }
+    Err(format!("no row {row:?}: {:?}", texts(root)))
+}
+
+/// The row of the setting with this title that has a control of kind T (the last such box: the innermost);
+/// root itself if no setting is named.
+fn setting<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>, title: Option<&str>) -> Result<gtk::Widget, String> {
+    let Some(title) = title else { return Ok(root.clone().upcast()) };
+    let rows = of_kind::<gtk::Box>(root).into_iter().filter(|row| texts(row).iter().any(|text| text == title) && !of_kind::<T>(row).is_empty());
+    rows.last().map(|row| row.upcast()).ok_or_else(|| format!("no setting {title:?}"))
+}
+
+/// Choose option in the dropdown (of the setting with this title, if there are several).
+pub fn choose(root: &impl IsA<gtk::Widget>, option: &str, title: Option<&str>) -> Result<(), String> {
+    let within = setting::<gtk::DropDown>(root, title)?;
+    let dropdown = of_kind::<gtk::DropDown>(&within).into_iter().next().ok_or("no dropdown")?;
+    let model = dropdown.model().ok_or("the dropdown is empty")?;
+    let options: Vec<String> = (0..model.n_items())
+        .filter_map(|i| model.item(i).and_then(|item| item.downcast::<gtk::StringObject>().ok()).map(|item| item.string().to_string()))
+        .collect();
+    let at = options.iter().position(|label| label == option).ok_or_else(|| format!("no option {option:?}: {options:?}"))?;
+    dropdown.set_selected(at as u32);
+    Ok(())
+}
+
+/// Tick or untick the checkbox with this label (in the row with this text, if there are several).
+pub fn tick(root: &impl IsA<gtk::Widget>, label: &str, title: Option<&str>) -> Result<(), String> {
+    let within = setting::<gtk::CheckButton>(root, title)?;
+    let check = of_kind::<gtk::CheckButton>(&within).into_iter().find(|check| check.label().is_some_and(|l| l == label)).ok_or_else(|| format!("no checkbox {label:?}"))?;
+    if check.is_sensitive() {
+        check.set_active(!check.is_active()); // (as clicking it: one greyed out can't be)
+    }
+    Ok(())
+}
+
+/// The labels of the ticked checkboxes (in the row with this text, if given).
+pub fn ticked(root: &impl IsA<gtk::Widget>, title: Option<&str>) -> Result<Vec<String>, String> {
+    let within = setting::<gtk::CheckButton>(root, title)?;
+    Ok(of_kind::<gtk::CheckButton>(&within).into_iter().filter(|check| check.is_active()).filter_map(|check| check.label().map(String::from)).collect())
+}
+
+fn row_of(widget: &impl IsA<gtk::Widget>) -> Option<gtk::ListBoxRow> {
+    let mut at = widget.parent();
+    while let Some(widget) = at {
+        if let Ok(row) = widget.clone().downcast::<gtk::ListBoxRow>() {
+            return Some(row);
+        }
+        at = widget.parent();
+    }
+    None
+}
+
+/// Hover the list row the widget is in (or stop hovering it), as the pointer would.
+pub fn hover_row(widget: &impl IsA<gtk::Widget>, hover: Option<bool>) {
+    if let (Some(row), Some(hover)) = (row_of(widget), hover) {
+        if hover {
+            row.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+        } else {
+            row.unset_state_flags(gtk::StateFlags::PRELIGHT);
+        }
+    }
+}
+
+/// How opaque the widget looks, 0-1: GTK 4 doesn't say what the stylesheet makes of it, so this goes by the
+/// stylesheet's one rule that hides things: a row's actions (in a box of class "row-actions") show only while
+/// the row is hovered, or the keyboard is inside it.
+pub fn opacity(widget: &impl IsA<gtk::Widget>) -> f64 {
+    let mut shown = widget.opacity();
+    let (mut at, mut actions) = (widget.parent(), false);
+    while let Some(parent) = at {
+        shown *= parent.opacity();
+        actions |= parent.has_css_class("row-actions");
+        at = parent.parent();
+    }
+    let lit = row_of(widget).is_some_and(|row| row.state_flags().intersects(gtk::StateFlags::PRELIGHT | gtk::StateFlags::FOCUS_WITHIN));
+    if actions && !lit { 0.0 } else { shown }
+}
+
+/// Scroll the window's first scrolled list to its end, or its top, as dragging its scroll bar there would.
+pub fn scroll_list(root: &impl IsA<gtk::Widget>, end: bool) -> Result<(), String> {
+    let scroll = of_kind::<gtk::ScrolledWindow>(root).into_iter().next().ok_or("nothing scrolls here")?;
+    let bar = scroll.vadjustment();
+    bar.set_value(if end { bar.upper() - bar.page_size() } else { 0.0 });
+    Ok(())
+}

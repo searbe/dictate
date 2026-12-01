@@ -225,6 +225,15 @@ pub struct ToastSpec {
     on_close: Option<Box<dyn Fn()>>,
 }
 
+thread_local! {
+    static STAYS: Cell<Option<u32>> = const { Cell::new(None) }; // seconds a toast stays, if a test has said
+}
+
+/// From now on a toast stays this many seconds (and as long again once the pointer's left it): for the tests.
+pub fn toast_seconds(seconds: u32) {
+    STAYS.with(|stays| stays.set(Some(seconds)));
+}
+
 struct Inner {
     win: glib::WeakRef<gtk::Window>, // (weak: the window's own handlers hold this, and GTK holds the window)
     card: gtk::Box,
@@ -277,6 +286,20 @@ impl Toast {
 
     pub fn is_open(&self) -> bool {
         !self.0.closed.get() && self.0.win.upgrade().is_some_and(|win| win.is_mapped())
+    }
+
+    /// The toast as it's seen (for the tests): its title, the window's place (x, y, w, h), which edge its
+    /// pointer's on ("top": it's below the capsule), where the pointer's tip is on screen, where the capsule's
+    /// dot is, and whether it has the keyboard.
+    pub fn seen(&self, dot: Rect) -> serde_json::Value {
+        let Some(win) = self.0.win.upgrade() else { return serde_json::json!({"open": false}) };
+        let ((x, y), (w, h)) = (xwin::position(&win).unwrap_or(self.0.origin.get()), (win.width(), win.height()));
+        let top = self.0.side == Side::Top;
+        let tip = (x + Toast::MARGIN + self.0.point.get() as i32, if top { y + Toast::MARGIN } else { y + h - Toast::MARGIN });
+        serde_json::json!({
+            "open": true, "title": win.title().map(String::from), "window": [x, y, w, h], "side": if top { "top" } else { "bottom" },
+            "tip": [tip.0, tip.1], "dot": [dot.0, dot.1, dot.2, dot.3], "focus": win.is_active(),
+        })
     }
 
     /// Go after seconds (None: not while the pointer's on it).
@@ -394,7 +417,7 @@ impl Toast {
         xwin::hints(&win, "NOTIFICATION", true, true); // (GTK writes its own as it shows a window: these, after)
         xwin::no_focus(&win);
         if self.0.notice {
-            self.wait(Some(Toast::SECONDS));
+            self.wait(Some(STAYS.with(|stays| stays.get()).unwrap_or(Toast::SECONDS)));
         }
     }
 }
@@ -518,7 +541,7 @@ impl ToastSpec {
             let pointer = gtk::EventControllerMotion::new();
             let (entered, left) = (toast.clone(), toast.clone());
             pointer.connect_enter(move |_, _, _| entered.wait(None));
-            pointer.connect_leave(move |_| left.wait(Some(Toast::AGAIN)));
+            pointer.connect_leave(move |_| left.wait(Some(STAYS.with(|stays| stays.get()).unwrap_or(Toast::AGAIN))));
             win.add_controller(pointer);
         }
         toast.place(self.near, area, win.scale_factor());

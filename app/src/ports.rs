@@ -86,7 +86,7 @@ pub trait Card: waiting::Gpu {
 
 // --- the real ones ---
 
-fn models() -> Arc<dyn Fn() -> Arc<Models> + Send + Sync> {
+pub fn models() -> Arc<dyn Fn() -> Arc<Models> + Send + Sync> {
     static LOADED: OnceLock<Arc<Models>> = OnceLock::new();
     Arc::new(|| {
         LOADED
