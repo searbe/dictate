@@ -31,7 +31,9 @@ const LOCK_PORT: u16 = 47613; // held by the running Dictate (only_instance)
 /// Claim a fixed local port: only one process can hold it, and the OS frees it even after a crash. Two copies
 /// would both hear the hotkey and paste everything twice.
 fn only_instance() -> std::net::TcpListener {
-    std::net::TcpListener::bind(("127.0.0.1", LOCK_PORT)).unwrap_or_else(|_| {
+    // ($DICTATE_LOCK_PORT: another port, for a test that starts it for real beside the Dictate you're using)
+    let port = std::env::var("DICTATE_LOCK_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(LOCK_PORT);
+    std::net::TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|_| {
         eprintln!("Dictate is already running.");
         std::process::exit(1);
     })

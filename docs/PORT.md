@@ -2,6 +2,25 @@
 
 Working notes for whoever is porting a piece. Delete this file when the Python is gone.
 
+## Where it stands
+
+The Rust app is whole: `target/release/dictate` is Dictate, in one program, with GTK 4. The Python app is
+still in the tree, untouched by the Rust one, as the specification and to fall back on.
+
+- **Run the Rust app:** `./cargo.sh build --release`, quit the Python Dictate, then
+  `DICTATE_DATA=<your data folder> target/release/dictate`. It refuses to start while another Dictate runs.
+- **The same behaviour tests describe both.** `python scripts/test.py` runs them against the Python app;
+  `DICTATE_TEST_APP=rust python scripts/test.py` against the Rust one (it stands in for the hardware itself:
+  `app/src/harness/`).
+- **Pictures of the Rust app:** `docs/design/rust/`, retaken by
+  `DICTATE_SHOTS=docs/design/rust DICTATE_TEST_APP=rust python scripts/test.py tests/test_gtk4_tour.py tests/test_gtk4_capsule.py`.
+- **Never yet run for real:** the tests stand in for the microphone, the speakers, the keyboard (the hotkey's
+  devices and the virtual keyboard that pastes), `pw-play` and desktop notifications. Those five are only
+  unit-tested with stand-ins, and a real call has not been transcribed by it.
+- **Still to do once it has been tried:** make `setup.sh` and the desktop entry start the Rust program, move
+  `dictate/icon.png` out of the Python package, delete `dictate/`, `dictate.py`, `tests/harness/app.py` and the
+  Python-only tests, and rewrite `README.md` and `docs/TECHNICAL.md` for it.
+
 ## Where things go
 
 - `core/` - the engine, a library (`dictate_core`) with no GTK in it. One file per subject in `core/src/`,
