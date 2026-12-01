@@ -499,6 +499,8 @@ impl Test {
             event("done", done);
         };
         match self.command(&name, &command, Box::new(reply.clone())) {
+            // (a choice from the menu may be Quit: answered before the app's gone)
+            Answer::Now(result) if name == "menu" => reply(result),
             Answer::Now(result) => {
                 // (after what it set going has had a moment: a window it opens is there for the next command)
                 glib::idle_add_local_once(move || reply(result));

@@ -123,7 +123,7 @@ impl Tray {
     /// (on ksni's thread); opening(): the menu is being asked for (on ksni's thread).
     pub fn start(chosen: impl Fn(Vec<String>) + Send + 'static, opening: impl Fn() + Send + 'static) -> Option<Self> {
         let icon = Icon { shown: Shown::default(), chosen: Box::new(chosen), opening: Box::new(opening) };
-        match icon.spawn() {
+        match icon.assume_sni_available(true).spawn() {
             Ok(handle) => Some(Self { handle }),
             Err(err) => {
                 dictate_core::log!("tray: no tray icon: {err}");
