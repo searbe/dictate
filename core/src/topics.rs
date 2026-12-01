@@ -246,7 +246,8 @@ pub fn due(lines: &[Line], since: f64, slow: bool) -> bool {
     let said: usize = lines.iter().map(|line| words(&line.text)).sum();
     let f = if slow { SLOWER } else { 1 };
     let secs = f as f64;
-    !lines.is_empty() && (since >= MOST * secs || (since >= EVERY * secs && said >= SOME) || said >= WORDS * f)
+    let pace = crate::pace::pace();
+    !lines.is_empty() && (since >= pace.topics_most * secs || (since >= pace.topics_every * secs && said >= SOME) || said >= WORDS * f)
 }
 
 impl Topics {

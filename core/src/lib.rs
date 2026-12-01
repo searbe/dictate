@@ -33,6 +33,7 @@ pub mod llm;
 pub mod microphone;
 pub mod models;
 pub mod notify;
+pub mod pace;
 pub mod paste;
 pub mod paths;
 pub mod playback;

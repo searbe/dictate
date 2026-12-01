@@ -95,7 +95,7 @@ pub struct Summary {
 
 impl Default for Summary {
     fn default() -> Self {
-        Self { text: String::new(), read: BTreeSet::new(), is_final: false, slices: Vec::new(), waiting: None, slice: SLICE, whole: WHOLE }
+        Self { text: String::new(), read: BTreeSet::new(), is_final: false, slices: Vec::new(), waiting: None, slice: crate::pace::pace().summary_slice, whole: crate::pace::pace().summary_whole }
     }
 }
 
@@ -156,7 +156,7 @@ impl Summary {
     /// Whether to update: lines are all the lines so far; since: seconds since the last update; slow: on the
     /// smaller model, on the CPU (topics::SLOWER times as long between).
     pub fn due(&self, lines: &[Line], since: f64, slow: bool) -> bool {
-        since >= EVERY * (if slow { SLOWER } else { 1 }) as f64 && count(&self.new(lines)) >= WORDS
+        since >= crate::pace::pace().summary_every * (if slow { SLOWER } else { 1 }) as f64 && count(&self.new(lines)) >= crate::pace::pace().summary_words
     }
 
     /// The model's updated summary, from what was said since the last (slow). If it doesn't all fit, without

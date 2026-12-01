@@ -140,7 +140,7 @@ impl Waiting {
         let me = self.me.clone();
         let ticking = std::thread::Builder::new().name("waiting".into()).spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs_f64(TICK));
+                std::thread::sleep(Duration::from_secs_f64(crate::pace::pace().topics_tick));
                 let Some(me) = me.upgrade() else { return };
                 me.check();
             }
@@ -234,13 +234,13 @@ impl Waiting {
         let ok = self.gpu.ok();
         let (free_for, cpu) = {
             let mut state = self.state();
-            state.free_for = if ok { state.free_for + TICK } else { 0.0 };
+            state.free_for = if ok { state.free_for + crate::pace::pace().topics_tick } else { 0.0 };
             if state.running.is_some() || state.jobs.is_empty() {
                 return;
             }
             (state.free_for, state.cpu)
         };
-        let gpu = self.gpu.mode().as_deref() == Some("gpu") || (ok && free_for >= FREE_FOR);
+        let gpu = self.gpu.mode().as_deref() == Some("gpu") || (ok && free_for >= crate::pace::pace().topics_free_for);
         if !(gpu || cpu || !self.gpu.present()) {
             return;
         }

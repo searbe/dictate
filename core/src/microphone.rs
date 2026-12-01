@@ -154,7 +154,7 @@ impl Microphone {
         let microphone = Arc::downgrade(self);
         std::thread::spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs_f64(POLL));
+                std::thread::sleep(Duration::from_secs_f64(crate::pace::pace().microphone_poll));
                 let Some(microphone) = microphone.upgrade() else { break };
                 microphone.refresh();
             }

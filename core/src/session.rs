@@ -294,7 +294,7 @@ impl Session {
         let ours = Arc::downgrade(&session);
         std::thread::spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs_f64(topics::TICK));
+                std::thread::sleep(Duration::from_secs_f64(crate::pace::pace().topics_tick));
                 let Some(session) = ours.upgrade() else { break };
                 if session.state.lock().unwrap().stopped {
                     break;
@@ -565,7 +565,7 @@ impl Session {
         }
         let lines = Self::lines_of(&state);
         let unsorted: Vec<Line> = lines.iter().filter(|line| !state.asked.contains(&line.key)).cloned().collect();
-        let (asking, merge_due) = (state.asking, now - state.last_merge >= topics::MERGE);
+        let (asking, merge_due) = (state.asking, now - state.last_merge >= crate::pace::pace().topics_merge);
         let topics_due = topics::due(&unsorted, now - state.last_topics, slow);
         // (slices on the GPU only: the smaller model's would be rough, and they can wait for the final pass)
         let slice = if gpu { state.summary.slice_due(&lines) } else { None };
@@ -599,8 +599,8 @@ impl Session {
             state.gpu_free_for = 0.0;
             return;
         }
-        state.gpu_free_for = if self.gpu.ok() { state.gpu_free_for + topics::TICK } else { 0.0 };
-        if state.gpu_free_for >= topics::FREE_FOR {
+        state.gpu_free_for = if self.gpu.ok() { state.gpu_free_for + crate::pace::pace().topics_tick } else { 0.0 };
+        if state.gpu_free_for >= crate::pace::pace().topics_free_for {
             state.gpu_free_for = 0.0;
             drop(state);
             self.ask(|session| {
