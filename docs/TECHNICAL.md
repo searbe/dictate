@@ -22,7 +22,7 @@ Dictate does, see the [README](../README.md).
   as connected where Dictate can ask its dongle (so far the Corsair HS70 Pro Wireless): muted, it still does, and is
   recorded (`dictate/headsets.py`).
 - **Speech:** [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) on the CPU, via
-  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), with [Silero VAD](https://github.com/snakers4/silero-vad)
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) in `dictate-core` (below), with [Silero VAD](https://github.com/snakers4/silero-vad)
   finding the pauses. A dictation is recognised whole, pauses and all, not stretch by stretch: cut at every short
   pause, the model had only a few words to go on at a time and the speech detector dropped quiet or mumbled words
   (on a day's dictations, whole fixed "call request branch" → "pull request branch", "play spodges" → "clay
@@ -95,6 +95,7 @@ Each setup script installs into this folder and nothing anywhere else, and is sa
 - `models/`: Parakeet TDT 0.6B v3 (~2.5 GB, speech), Silero VAD, TitaNet small (40 MB, voices), pyannote segmentation (6 MB, where voices change), and Qwen3.5 4B (~2.7 GB, CPU) and 9B (~5.7 GB, GPU) for refinement.
 - `bin/llama/`: a llama.cpp release (Vulkan on Linux/Windows, Metal on macOS), used for refinement.
 - `.venv/`: Python packages.
+- `core/target/`: `dictate-core`, built from `core/`.
 - `data/`: your dictations, recordings, transcripts, settings, refinements and vocabulary.
 
 Delete the folder to remove the app completely.
@@ -141,6 +142,12 @@ Ubuntu: `sudo apt install bubblewrap strace`).
 
 ## Code
 - `dictate.py` starts the app; the app is the `dictate/` package. Each module explains itself at the top:
+  - **dictate-core** (`core/`, Rust, one program; `core.py` starts it and talks to it): the speech and voice
+    models (`models.rs`), transcribing a recording as it's made (`live.rs`) and recording a call (`record.rs`).
+    They run there so that however long a model takes, the window and the recordings never wait for it. Build:
+    `./cargo.sh build --release` (cargo in podman: SteamOS has no C compiler), or `cargo build --release` in
+    `core/` where there's one. The rest of Dictate is moving there in stages; macOS and Windows have stopped
+    working meanwhile: [PLATFORMS.md](PLATFORMS.md) says how they worked.
   - **The app:** `app.py` (the dictation pipeline and transcribe mode, tying the rest together), `capsule.py`,
     `menu.py` (the capsule's menu, also in the tray), `tray.py`.
   - **Dictating:** `osio.py` (hotkey, recording and pasting, per OS), `stt.py` (speech to text), `refine.py`
