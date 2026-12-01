@@ -9,4 +9,5 @@ license = "MIT"
 dictate-core = { path = "../core" }
 gdk-x11 = { package = "gdk4-x11", version = "0.11", features = ["xlib"] }
 gtk = { package = "gtk4", version = "0.11" }
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 x11 = { version = "2", features = ["xlib"] }
