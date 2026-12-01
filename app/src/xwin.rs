@@ -144,3 +144,76 @@ pub fn states(window: &impl IsA<gtk::Native>) -> Vec<String> {
             .collect()
     }
 }
+
+/// Right after it's shown: the window never takes the keyboard's focus, shown or clicked (a toast). It says so
+/// three ways, as window managers differ in which they read: no input in WM_HINTS, no WM_TAKE_FOCUS among its
+/// protocols, and a user time of 0 ("not shown by anything the user just did").
+pub fn no_focus(window: &impl IsA<gtk::Native>) {
+    let Some((display, id)) = handle(window) else { return };
+    unsafe {
+        let had = xlib::XGetWMHints(display, id);
+        let mut wm: xlib::XWMHints = if had.is_null() { std::mem::zeroed() } else { *had };
+        if !had.is_null() {
+            xlib::XFree(had.cast());
+        }
+        wm.flags |= xlib::InputHint;
+        wm.input = xlib::False;
+        xlib::XSetWMHints(display, id, &mut wm);
+        let (mut protocols, mut count) = (std::ptr::null_mut(), 0);
+        if xlib::XGetWMProtocols(display, id, &mut protocols, &mut count) != 0 && !protocols.is_null() {
+            let take_focus = atom(display, "WM_TAKE_FOCUS");
+            let all = std::slice::from_raw_parts(protocols, count as usize);
+            let mut kept: Vec<xlib::Atom> = all.iter().copied().filter(|&protocol| protocol != take_focus).collect();
+            xlib::XSetWMProtocols(display, id, kept.as_mut_ptr(), kept.len() as i32);
+            xlib::XFree(protocols.cast());
+        }
+    }
+    set_cardinals(window, "_NET_WM_USER_TIME", &[0]);
+}
+
+/// Set the window's property name to values, CARDINALs.
+pub fn set_cardinals(window: &impl IsA<gtk::Native>, name: &str, values: &[i64]) {
+    let Some((display, id)) = handle(window) else { return };
+    // (format 32 is C longs)
+    let data: Vec<std::ffi::c_long> = values.iter().map(|&value| value as std::ffi::c_long).collect();
+    unsafe {
+        xlib::XChangeProperty(
+            display, id, atom(display, name), xlib::XA_CARDINAL, 32, xlib::PropModeReplace, data.as_ptr().cast(),
+            data.len() as i32,
+        );
+        xlib::XFlush(display);
+    }
+}
+
+/// Where the pointer is on the screen.
+pub fn pointer(window: &impl IsA<gtk::Native>) -> Option<(i32, i32)> {
+    let (display, _) = handle(window)?;
+    let (mut root, mut child, mut x, mut y, mut wx, mut wy, mut mask) = (0, 0, 0, 0, 0, 0, 0);
+    unsafe {
+        let screen = xlib::XDefaultRootWindow(display);
+        let found = xlib::XQueryPointer(display, screen, &mut root, &mut child, &mut x, &mut y, &mut wx, &mut wy, &mut mask);
+        (found != 0).then_some((x, y))
+    }
+}
+
+/// The room for windows (x, y, width, height: without the desktop's panels) on the monitor that has the point
+/// (x, y) of the screen, else on the first one; a huge area if GDK knows of no monitor.
+pub fn workarea(x: i32, y: i32) -> (i32, i32, i32, i32) {
+    use gtk::gdk;
+    let monitors: Vec<gdk::Monitor> = match gdk::Display::default() {
+        Some(display) => display.monitors().iter::<gdk::Monitor>().flatten().collect(),
+        None => Vec::new(),
+    };
+    // (GDK counts in its own pixels: the screen's, divided by the monitor's scale)
+    let on_screen = |monitor: &gdk::Monitor, r: gdk::Rectangle| {
+        let s = monitor.scale_factor();
+        (r.x() * s, r.y() * s, r.width() * s, r.height() * s)
+    };
+    let has_point = |monitor: &&gdk::Monitor| {
+        let (mx, my, mw, mh) = on_screen(monitor, monitor.geometry());
+        (mx..mx + mw).contains(&x) && (my..my + mh).contains(&y)
+    };
+    let Some(monitor) = monitors.iter().find(has_point).or(monitors.first()) else { return (0, 0, 1 << 20, 1 << 20) };
+    let area = monitor.downcast_ref::<gdk_x11::X11Monitor>().map_or(monitor.geometry(), |monitor| monitor.workarea());
+    on_screen(monitor, area)
+}

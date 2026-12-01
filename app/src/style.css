@@ -1,0 +1,219 @@
+/* Dictate's stylesheet for GTK 4 (docs/design/DESIGN.md). design::css() fills in its tokens (the names in dollar
+   braces) for the light or dark scheme. It is loaded above the desktop's theme, so a rule here wins whatever the
+   theme's selector; each control still says everything a theme might set (border, shadow, background image). */
+* { font-family: ${font}; }
+window.dictate, window.dictate .page { background-color: ${bg}; color: ${text}; ${size_body} }
+window.dictate headerbar { background-color: ${bg}; border: none; box-shadow: none; min-height: 40px; padding: 0 8px;
+  color: ${text};
+  background-image: linear-gradient(to right, ${surface_1} 199px, ${line} 199px, ${line} 200px, transparent 200px); }
+window.dictate.compact headerbar {
+  background-image: linear-gradient(to right, ${surface_1} 55px, ${line} 55px, ${line} 56px, transparent 56px); }
+window.dictate headerbar .title { color: ${text}; ${size_body_strong} }
+window.dictate headerbar windowcontrols button { border: none; box-shadow: none; }
+
+/* scrollbars (GTK 4 has no stepper buttons to hide) */
+scrollbar, scrollbar range, scrollbar trough { background: transparent; border: none; box-shadow: none; }
+scrollbar slider { border: none; border-radius: ${r_full}px; background: ${line_strong}; margin: 3px;
+  transition: min-width 120ms ease-out, min-height 120ms ease-out, background-color 120ms ease-out; }
+scrollbar.vertical slider { min-width: 3px; min-height: 32px; }
+scrollbar.horizontal slider { min-height: 3px; min-width: 32px; }
+scrollbar.vertical:hover slider, scrollbar.vertical.hovering slider, scrollbar.vertical.dragging slider {
+  min-width: 6px; background: ${text_3}; }
+scrollbar.horizontal:hover slider, scrollbar.horizontal.hovering slider, scrollbar.horizontal.dragging slider {
+  min-height: 6px; background: ${text_3}; }
+scrolledwindow undershoot, scrolledwindow overshoot { background: none; box-shadow: none; border: none; }
+
+window.dictate list, window.dictate listview, window.dictate row { background: transparent; }
+window.dictate textview, window.dictate textview > text { background: transparent; color: ${text}; }
+window.dictate selection, .hud selection { background-color: ${accent_weak}; color: ${text}; }
+tooltip { background-color: ${surface_4}; color: ${text}; border-radius: ${r_sm}px; border: 1px solid ${line};
+  box-shadow: none; padding: 4px 8px; }
+tooltip label { color: ${text}; ${size_small} }
+
+/* type */
+.headline { ${size_headline} color: ${text}; }
+.title { ${size_title} color: ${text}; }
+.body { ${size_body} color: ${text}; }
+.strong, .body-strong { ${size_body_strong} color: ${text}; }
+.small { ${size_small} color: ${text_2}; }
+.caption { ${size_caption} color: ${text_3}; }
+.muted { color: ${text_2}; }
+.faint { color: ${text_3}; }
+.label-strong { font-weight: 600; }
+.tabular { font-feature-settings: "tnum"; }
+.danger-text { color: ${danger}; }
+.accent-text { color: ${accent}; }
+.warning-text { color: ${warning}; }
+
+/* buttons (the focus ring shows only for the keyboard) */
+button.btn { min-height: 28px; min-width: 0; padding: 0 12px; border-radius: ${r_sm}px; border: none; box-shadow: none;
+  background-color: ${surface_3}; background-image: none; color: ${text}; ${size_body_strong} -gtk-icon-shadow: none;
+  text-shadow: none; outline: 2px solid transparent; outline-offset: 2px;
+  transition: background-color 120ms ease-out, color 120ms ease-out, opacity 120ms ease-out,
+    outline-color 120ms ease-out; }
+button.btn:hover { background-color: ${surface_4}; }
+button.btn:focus-visible { outline-color: ${accent}; }
+button.btn:disabled { opacity: 0.5; }
+button.btn label, button.btn:disabled label { color: inherit; opacity: 1; }  /* (a theme may colour or dim a button's label itself) */
+button.btn.primary { background-color: ${accent}; color: ${on_accent}; }
+button.btn.primary:hover { background-color: ${accent_hover}; }
+button.btn.quiet { background-color: transparent; color: ${text_2}; }
+button.btn.quiet:hover { background-color: ${surface_3}; color: ${text}; }
+button.btn.danger { background-color: transparent; color: ${danger}; }
+button.btn.danger:hover { background-color: ${danger_weak}; }
+button.btn.small { min-height: 24px; padding: 0 8px; }
+button.btn.icon { min-width: 28px; min-height: 28px; padding: 0; background-color: transparent; color: ${text_2}; }
+button.btn.icon:hover { background-color: ${surface_3}; color: ${text}; }
+button.btn.icon.danger:hover { background-color: ${danger_weak}; color: ${danger}; }
+button.btn.icon.on { color: ${accent}; }
+button.btn.icon.inline { min-width: 18px; min-height: 18px; margin-right: 4px; }  /* in a line of text */
+button.btn .keyhint { ${size_caption} color: ${text_3}; margin-left: 6px; }
+button.btn.primary .keyhint { color: rgba(255,255,255,0.7); }
+
+/* a segmented control */
+.segmented { background-color: ${surface_3}; border-radius: ${r_sm}px; padding: 2px; }
+.segmented button.segment { min-height: 24px; min-width: 0; padding: 0 12px; border-radius: 4px;
+  background-color: transparent; background-image: none; border: none; box-shadow: none; color: ${text_2};
+  ${size_small} font-weight: 600; text-shadow: none; outline: 2px solid transparent; outline-offset: 1px;
+  transition: background-color 120ms ease-out, color 120ms ease-out; }
+.segmented button.segment label { color: inherit; opacity: 1; }
+.segmented button.segment:hover { color: ${text}; }
+.segmented button.segment:focus-visible { outline-color: ${accent}; }
+.segmented button.segment.on { background-color: ${raised}; color: ${text}; box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
+
+/* chips, badges, pills */
+.chip { ${size_caption} background-color: ${surface_3}; color: ${text_2}; border-radius: ${r_sm}px; padding: 2px 7px;
+  min-height: 16px; }
+.chip.accent { background-color: ${accent_weak}; color: ${accent}; }
+button.chip { min-width: 0; border: none; box-shadow: none; background-image: none; -gtk-icon-shadow: none;
+  text-shadow: none; outline: 2px solid transparent; outline-offset: 1px;
+  transition: background-color 120ms ease-out, color 120ms ease-out; }
+button.chip label { color: inherit; opacity: 1; }
+button.chip:hover { background-color: ${surface_4}; color: ${text}; }
+button.chip:focus-visible { outline-color: ${accent}; }
+button.chip.on, button.chip.on:hover { background-color: ${accent_weak}; color: ${accent}; }
+.step { background-color: ${surface_2}; border: 1px solid ${line}; border-radius: ${r_md}px; padding: 10px 12px; }
+.key { ${size_caption} font-weight: 600; background-color: ${surface_3}; color: ${text}; border-radius: ${r_xs}px;
+  min-width: 10px; min-height: 18px; padding: 0 4px; }
+.pill { ${size_caption} font-weight: 600; background-color: ${surface_3}; color: ${text}; border-radius: ${r_full}px;
+  padding: 3px 10px; }
+
+/* rows and lists (GTK 4 marks everything under the pointer as hovered, so a row-item outside a list works too) */
+.row-item { border-radius: ${r_md}px; padding: 8px 12px; transition: background-color 120ms ease-out; }
+row:hover .row-item, .row-item:hover { background-color: ${surface_2}; }
+.row-item .actions { opacity: 0; transition: opacity 120ms ease-out; }
+row:hover .row-item .actions, .row-item:hover .actions, .row-item:focus-within .actions, .row-item .actions.shown {
+  opacity: 1; }
+.group-header { ${size_caption} font-weight: 600; color: ${text_3}; margin: 16px 12px 4px 12px; }
+.hairline { background-color: ${line}; min-height: 1px; min-width: 1px; }
+list.nav, list.pick { background: transparent; }
+flowbox > flowboxchild { padding: 0; background: none; border: none; }
+list.pick row { border-radius: ${r_sm}px; margin: 1px 8px; padding: 0; transition: background-color 120ms ease-out; }
+list.pick row:hover { background-color: ${surface_2}; }
+list.pick row:selected { background-color: ${surface_3}; color: ${text}; }
+
+/* the sidebar */
+.sidebar { background-color: ${surface_1}; border-right: 1px solid ${line}; }
+.sidebar .app-name { ${size_title} color: ${text}; margin: 4px 16px 12px 16px; }
+list.nav row { min-height: 32px; border-radius: ${r_sm}px; margin: 1px 8px; padding: 0 8px; color: ${text_2};
+  ${size_body} transition: background-color 120ms ease-out, color 120ms ease-out; }
+list.nav row:hover { background-color: ${surface_2}; color: ${text}; }
+list.nav row:selected { background-color: ${surface_3}; color: ${text}; }
+list.nav row:selected label { font-weight: 600; }
+list.nav row:focus-visible, list.pick row:focus-visible { outline: 2px solid ${accent}; outline-offset: -2px; }
+
+/* fields (32 high with their border) */
+.field-label { ${size_small} font-weight: 600; color: ${text_2}; }
+window.dictate entry, .hud entry { min-height: 30px; border-radius: ${r_sm}px; background-color: ${surface_2};
+  background-image: none; color: ${text}; border: 1px solid ${line}; box-shadow: none; padding: 0 10px;
+  caret-color: ${accent}; outline: none; ${size_body}
+  transition: border-color 120ms ease-out, box-shadow 120ms ease-out; }
+window.dictate entry:focus-within, .hud entry:focus-within { border-color: ${accent};
+  box-shadow: 0 0 0 3px ${accent_weak}; }
+window.dictate entry > image, .hud entry > image { color: ${text_3}; margin-right: 6px; }
+window.dictate entry placeholder, .hud entry placeholder { color: ${text_3}; opacity: 1; }
+.field-help.error { color: ${danger}; }
+.editor { border-radius: ${r_sm}px; background-color: ${surface_2}; border: 1px solid ${line}; }
+.editor textview, .editor textview > text { background-color: ${surface_2}; }
+window.dictate dropdown > button, .hud dropdown > button { min-height: 28px; border-radius: ${r_sm}px;
+  background-color: ${surface_3}; background-image: none; color: ${text}; border: none; box-shadow: none;
+  padding: 0 8px; ${size_body} text-shadow: none; outline: 2px solid transparent; outline-offset: 2px;
+  transition: background-color 120ms ease-out; }
+window.dictate dropdown > button:hover, .hud dropdown > button:hover { background-color: ${surface_4}; }
+window.dictate dropdown > button:focus-visible, .hud dropdown > button:focus-visible { outline-color: ${accent}; }
+window.dictate dropdown > button > box, .hud dropdown > button > box { border-spacing: 6px; }
+window.dictate dropdown > button label, .hud dropdown > button label { color: inherit; }
+window.dictate dropdown arrow, .hud dropdown arrow { color: ${text_2}; min-width: 16px; min-height: 16px;
+  -gtk-icon-size: 16px; margin: 0; padding: 0; }
+window.dictate switch, .hud switch { background-color: ${surface_4}; background-image: none; border: none;
+  box-shadow: none; border-radius: ${r_full}px; min-width: 36px; min-height: 20px; padding: 0; margin: 0;
+  outline: 2px solid transparent; outline-offset: 2px; transition: background-color 120ms ease-out; }
+window.dictate switch:checked, .hud switch:checked { background-color: ${accent}; }
+window.dictate switch:focus-visible, .hud switch:focus-visible { outline-color: ${accent}; }
+window.dictate switch > slider, .hud switch > slider { background-color: #ffffff; background-image: none;
+  border: none; border-radius: ${r_full}px; min-width: 16px; min-height: 16px; box-shadow: 0 1px 2px rgba(0,0,0,0.3);
+  margin: 2px; }
+window.dictate switch > image, .hud switch > image { color: transparent; }
+window.dictate check, .hud check { min-width: 14px; min-height: 14px; border-radius: ${r_xs}px;
+  background-color: ${surface_3}; background-image: none; border: 1px solid ${line_strong}; box-shadow: none;
+  color: ${on_accent}; }
+window.dictate check:checked, .hud check:checked { background-color: ${accent}; border-color: ${accent}; }
+
+/* setting rows, pages */
+.setting { padding: 12px 0; }
+.page-header { margin: 20px 24px 8px 24px; }
+.panel { background-color: ${surface_1}; }
+window.dictate paned > separator { min-width: 5px; min-height: 5px; border: none; box-shadow: none; padding: 0; margin: 0;
+  -gtk-icon-source: none; background-color: ${bg}; background-size: 100% 100%; background-clip: border-box;
+  background-image: linear-gradient(to right, transparent 2px, ${line} 2px, ${line} 3px, transparent 3px); }
+window.dictate paned > separator:hover {
+  background-image: linear-gradient(to right, transparent 2px, ${line_strong} 2px, ${line_strong} 3px, transparent 3px); }
+window.dictate paned.after-panel > separator {
+  background-image: linear-gradient(to right, ${surface_1} 2px, ${line} 2px, ${line} 3px, transparent 3px); }
+window.dictate paned.after-panel > separator:hover {
+  background-image: linear-gradient(to right, ${surface_1} 2px, ${line_strong} 2px, ${line_strong} 3px, transparent 3px); }
+window.dictate paned.before-panel > separator {
+  background-image: linear-gradient(to right, transparent 2px, ${line} 2px, ${line} 3px, ${surface_1} 3px); }
+window.dictate paned.before-panel > separator:hover {
+  background-image: linear-gradient(to right, transparent 2px, ${line_strong} 2px, ${line_strong} 3px, ${surface_1} 3px); }
+.empty-state { margin: 48px 24px; }
+.status-dot { min-width: 6px; min-height: 6px; border-radius: 3px; background-color: ${record}; }
+.status-dot.paused { background-color: ${text_3}; }
+
+/* warnings */
+.warning-strip { background-color: ${warning_weak}; color: ${warning}; border-radius: ${r_sm}px; padding: 8px 10px; }
+.warning-strip label { color: ${warning}; ${size_small} }
+
+/* topics */
+.topic-card { border-radius: ${r_md}px; padding: 10px 12px; margin: 2px 8px; background-color: transparent;
+  background-image: none; border: none; box-shadow: none; transition: background-color 120ms ease-out; }
+.topic-card:hover { background-color: ${surface_2}; }
+.topic-card.now { background-color: ${surface_2}; }
+.topic-card label { color: ${text}; }
+.topic-card .small { color: ${text_2}; }
+.topic-card .caption { color: ${text_3}; }
+${topics}
+/* HUDs (a GTK 4 window can have no margin: the card has it, for its shadow) */
+window.hud-window { background: transparent; box-shadow: none; border: none; }
+.hud { background-color: ${hud}; border: 1px solid ${line_strong}; border-radius: ${r_lg}px; color: ${text};
+  box-shadow: inset 0 1px ${highlight}, 0 8px 24px ${shadow}; padding: 16px; margin: 16px; ${size_body} }
+.hud.warning-edge { border-color: ${warning_weak}; }
+.toast { color: ${text}; padding: 12px 16px; ${size_body} }  /* its card and pointer are drawn (design::Toast) */
+.hud .choice { min-height: 36px; border-radius: ${r_sm}px; background-color: transparent; background-image: none;
+  border: none; box-shadow: none; padding: 0 8px; color: ${text}; transition: background-color 120ms ease-out; }
+.hud .choice:hover { background-color: ${surface_3}; }
+.hud .quote { background-color: ${surface_2}; border-radius: ${r_md}px; padding: 10px 12px; }
+.hud .pinned { background-color: ${surface_1}; border-bottom: 1px solid ${line}; padding: 0 0 4px 0; }  /* a heading kept in sight */
+
+/* menus and dropdown lists (popovers in GTK 4) */
+popover { background: transparent; box-shadow: none; border: none; }
+popover > contents { background-color: ${surface_1}; border: 1px solid ${line_strong}; border-radius: ${r_lg}px;
+  padding: 6px; color: ${text}; box-shadow: 0 8px 24px ${shadow}; ${size_body} }
+popover > arrow { background-color: ${surface_1}; border: 1px solid ${line_strong}; }
+popover modelbutton, popover listview > row { color: ${text}; padding: 6px 12px; border-radius: ${r_sm}px; min-height: 18px;
+  background-color: transparent; ${size_body} transition: background-color 120ms ease-out; }
+popover modelbutton:hover, popover listview > row:hover, popover listview > row:selected { background-color: ${surface_3}; }
+popover listview { background: transparent; }
+popover check, popover radio, popover listview > row image { color: ${accent}; }
+popover separator { background-color: ${line}; margin: 4px 6px; min-height: 1px; }
+popover arrow.right, popover arrow.left { color: ${text_3}; }
