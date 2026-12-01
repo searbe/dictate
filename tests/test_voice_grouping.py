@@ -89,6 +89,31 @@ def test_a_long_part_unlike_the_voice_it_was_given_is_someone_new():
     assert found.label(part) == "Speaker 3"
 
 
+@pytest.mark.parametrize("seed", range(12))
+def test_dictate_core_groups_voices_exactly_as_here(seed):
+    """core/src/voices.rs was ported from voices.Voices: on made-up calls (long and short parts, phone lines,
+    parts told word by word, remembered voices) each gives every part to the same voice at every step, and calls
+    them the same."""
+    from dictate import core
+    rng = np.random.default_rng(100 + seed)
+    parts = call(people=int(rng.integers(2, 5)), parts=80, seed=seed)
+    narrow = bool(seed % 3 == 0)
+    known = [("Sarah", parts[int(rng.integers(len(parts)))][0].tolist())] if seed % 2 else []
+    found, steps, asked = voices.Voices(known), [], []
+    for v, s, _ in parts:
+        s = float(s if rng.random() < 0.6 else rng.uniform(0.2, 1.9))  # (a good many short ones)
+        likely = int(rng.choice(found.of)) if found.of and s < voices.SHORT and rng.random() < 0.5 else None
+        found.voice(v, s, narrow, likely)
+        steps.append(list(found.of))
+        asked.append([s, narrow, likely])
+
+    answer, _ = core.ask("group", np.stack([np.asarray(v, np.float32) for v, _, _ in parts]).tobytes(),
+                         parts=asked, known=known)
+
+    assert answer["of"] == steps
+    assert answer["labels"] == [found.label(i) for i in range(len(parts))]
+
+
 def drifting(starts, then):
     """Someone heard for 20 s, then a new voice from starts seconds of words 0.4 like theirs, then more words (then
     seconds each) that are closer to the new voice than to them but make it sound more like them (0.6 alike)."""

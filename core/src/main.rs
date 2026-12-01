@@ -19,6 +19,7 @@ mod live;
 mod models;
 mod proto;
 mod record;
+mod voices;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -118,6 +119,23 @@ fn main() {
                 Some(to) => drop(to.send(live::In::Finish(head["id"].clone()))),
                 None => answer(json!({"text": ""}), Vec::new()),
             },
+            // (for checking voices.rs against what it was ported from: tests/test_voice_grouping.py)
+            "group" => drop(thread::spawn(move || {
+                let prints: Vec<Vec<f64>> = floats(&block).chunks(192).map(|p| p.iter().map(|x| *x as f64).collect()).collect();
+                let remembered = head["known"].as_array().into_iter().flatten().map(|known| {
+                    let print = known[1].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+                    (known[0].as_str().unwrap_or("").to_string(), print)
+                });
+                let mut found = voices::Voices::new(remembered.collect());
+                let (mut ids, mut ofs) = (Vec::new(), Vec::new());
+                for (part, print) in head["parts"].as_array().into_iter().flatten().zip(prints) {
+                    let likely = part[2].as_u64().map(|v| v as usize);
+                    ids.push(found.voice(print, part[0].as_f64().unwrap_or(0.0), part[1].as_bool().unwrap_or(false), likely));
+                    ofs.push(found.of.clone());
+                }
+                let labels: Vec<String> = ids.iter().map(|part| found.label(*part)).collect();
+                answer(json!({"of": ofs, "labels": labels}), Vec::new());
+            })),
             "record" => {
                 let strings = |value: &Value| -> Vec<String> {
                     value.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect()
@@ -150,7 +168,12 @@ fn main() {
                 }
                 None => answer(json!({}), Vec::new()),
             },
-            other => eprintln!("dictate-core: unknown request {other:?}"),
+            other => {
+                eprintln!("dictate-core: unknown request {other:?}");
+                if !head["id"].is_null() {
+                    answer(json!({"unknown": other}), Vec::new()); // (so whoever asked isn't left waiting)
+                }
+            }
         }
     }
     std::process::exit(0); // Dictate closed our input (or is gone): so are we, whatever's still being worked out

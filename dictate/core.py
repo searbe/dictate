@@ -63,6 +63,9 @@ class Core:
             self.waiting.pop(request, None)
         if slot[1] is None:
             raise Gone(f"dictate-core stopped before answering {op}")
+        if "unknown" in slot[1][0]:
+            raise RuntimeError(f"dictate-core doesn't know {op!r}: it's older than this code. Build it again: "
+                               "./cargo.sh build --release")
         return slot[1]
 
     def ear(self, heard, **settings):
