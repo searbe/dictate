@@ -1,6 +1,7 @@
 //! Dictate, the app, in GTK 4. So far: a window that's put somewhere and says where it is, to prove a GTK 4
 //! program built here runs here and can place its windows (tests/test_running_dictate.py); the Python app is
 //! still the one that's used.
+mod harness;
 mod xwin;
 
 use gtk::prelude::*;
