@@ -32,6 +32,7 @@ class Core:
         self.proc, self.lock, self.ids = None, threading.Lock(), itertools.count(1)
         self.waiting = {}  # request id: [threading.Event, answer, the process asked], until it's answered
         self.ears = {}  # ear or recording id: its heard(head, block)
+        self.owner = {}  # and the process it was started in (gone with that one, not with one before it)
 
     def _start(self):
         if not PROGRAM.exists():
@@ -46,6 +47,9 @@ class Core:
                 self._start()
             if head.get("id") in self.waiting:
                 self.waiting[head["id"]][2] = self.proc
+            for key in ("ear", "rec", "call"):
+                if head.get(key) in self.ears:
+                    self.owner.setdefault(head[key], self.proc)
             try:
                 self.proc.stdin.write(struct.pack("<II", len(message), len(block)) + message + block)
                 self.proc.stdin.flush()
@@ -104,7 +108,8 @@ class Core:
             for slot in list(self.waiting.values()):  # (whoever's waiting for this one: Gone)
                 if slot[2] is proc:
                     slot[0].set()
-            listeners, self.ears = list(self.ears.values()), {}  # (its ears and recordings went with it)
+            theirs = [key for key in self.ears if self.owner.get(key) is proc]  # its ears and recordings went
+            listeners = [self.ears.pop(key) for key in theirs]  # with it (not those started since, in the next)
             for heard in listeners:
                 heard({"event": "gone"}, b"")
 

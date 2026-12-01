@@ -22,40 +22,65 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
-
-use serde_json::{Value, json};
 
 use crate::audio::Opus;
 use crate::call::Call;
 use crate::live::In;
 use crate::models::RATE;
-use crate::proto::{Message, Out};
 
 const HELD: libc::c_int = 4 << 20; // bytes the socket holds: at least 58 s, as pw-record writes them
 const GAP: f64 = 1.0; // seconds a recording may be behind the clock before the difference is made up with silence
 const SOUND: f32 = 0.01; // loudness (RMS, full scale 1) of a tenth of a second heard while hushed that counts
 const PIECE: usize = RATE / 5; // bytes read at a time: a tenth of a second
 
+/// What happens to a recording, as it happens (told on the recording's thread).
+pub enum Event {
+    /// This many seconds of sound didn't arrive: silence was saved and passed on in their place.
+    Lost(f64),
+    /// While hushed: a tenth of a second louder than SOUND was heard.
+    Sound,
+    /// A tenth of a second of what was recorded (16-bit samples), for whoever asked for `chunks`.
+    Audio(Vec<u8>),
+}
+
 pub struct Recording {
-    pub child: Child,
-    pub hushed: Arc<AtomicBool>,
-    pub stop: Sender<Value>, // the id of the request to answer once everything recorded is saved and passed on
+    child: Mutex<Child>,
+    hushed: Arc<AtomicBool>,
+    saving: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Recording {
+    /// Save and pass on silence instead of what's heard (on), or what's heard again.
+    pub fn hush(&self, on: bool) {
+        self.hushed.store(on, Ordering::Relaxed);
+    }
+
+    /// Stop recording: returns once everything recorded is saved and passed on.
+    pub fn stop(&self) {
+        let mut child = self.child.lock().unwrap();
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        if let Some(saving) = self.saving.lock().unwrap().take() {
+            let _ = saving.join();
+        }
+        let _ = child.wait();
+    }
 }
 
 pub struct Settings {
-    pub id: u64,
     pub program: Vec<String>,
     pub path: String,
     pub ear: Option<Sender<In>>,
     pub chunks: bool,
     pub call: Option<Arc<Call>>, // the call that wants to know what the speakers play, if this records them
+    pub events: Box<dyn Fn(Event) + Send>,
 }
 
-/// Start recording. Called on the main thread, which lasts as long as we do: the program is told to stop when
-/// the thread that started it ends, so it never outlives us (nor Dictate: we stop when it does).
-pub fn start(settings: Settings, out: Out) -> io::Result<Recording> {
+/// Start recording. Call it on a thread that lasts as long as the program does (the main one): the recorder is
+/// told to stop when the thread that started it ends, so it never outlives us.
+pub fn start(settings: Settings) -> io::Result<Recording> {
     let (ours, theirs) = UnixStream::pair()?;
     unsafe {
         let held = &HELD as *const libc::c_int as *const libc::c_void;
@@ -73,20 +98,16 @@ pub fn start(settings: Settings, out: Out) -> io::Result<Recording> {
     let child = command.spawn()?;
     drop(command); // (our copy of its end of the socket: closed, so the socket ends when the program does)
     let hushed = Arc::new(AtomicBool::new(false));
-    let (stop, stopped) = std::sync::mpsc::channel::<Value>();
     let is_hushed = hushed.clone();
-    std::thread::spawn(move || {
-        if let Err(err) = pump(ours, file, &settings, &is_hushed, &out) {
-            crate::log!("dictate-core: recording to {} stopped: {err}", settings.path);
-        }
-        if let Ok(id) = stopped.recv() {
-            let _ = out.send(Message { head: json!({"id": id}), block: Vec::new() });
+    let saving = std::thread::spawn(move || {
+        if let Err(err) = pump(ours, file, &settings, &is_hushed) {
+            crate::log!("recording: to {} stopped: {err}", settings.path);
         }
     });
-    Ok(Recording { child, hushed, stop })
+    Ok(Recording { child: Mutex::new(child), hushed, saving: Mutex::new(Some(saving)) })
 }
 
-fn pump(mut from: UnixStream, file: File, settings: &Settings, hushed: &AtomicBool, out: &Out) -> io::Result<()> {
+fn pump(mut from: UnixStream, file: File, settings: &Settings, hushed: &AtomicBool) -> io::Result<()> {
     let mut saved = Opus::new(file)?;
     let mut began: Option<Instant> = None;
     let mut got = 0usize; // samples so far
@@ -99,7 +120,7 @@ fn pump(mut from: UnixStream, file: File, settings: &Settings, hushed: &AtomicBo
             let _ = ear.send(In::Push(chunk.clone()));
         }
         if settings.chunks {
-            let _ = out.send(Message { head: json!({"event": "audio", "rec": settings.id}), block: chunk });
+            (settings.events)(Event::Audio(chunk));
         }
         Ok(())
     };
@@ -114,16 +135,13 @@ fn pump(mut from: UnixStream, file: File, settings: &Settings, hushed: &AtomicBo
         let have = got + (chunk.len() + waiting(&from)) / 2; // (what's waiting to be read isn't lost)
         let short = (now - began).as_secs_f64() - have as f64 / RATE as f64;
         if short > GAP {
-            crate::log!("dictate-core: recording: {short:.1} s of {} didn't arrive: silence instead", settings.path);
+            crate::log!("recording: {short:.1} s of {} didn't arrive: silence instead", settings.path);
             let missing = (short * RATE as f64) as usize * 2;
             for at in (0..missing).step_by(PIECE) {
                 pass_on(&mut saved, vec![0u8; PIECE.min(missing - at)])?;
             }
             got += missing / 2;
-            let _ = out.send(Message {
-                head: json!({"event": "lost", "rec": settings.id, "seconds": short}),
-                block: Vec::new(),
-            });
+            (settings.events)(Event::Lost(short));
         }
         got += chunk.len() / 2;
         if hushed.load(Ordering::Relaxed) {
@@ -132,7 +150,7 @@ fn pump(mut from: UnixStream, file: File, settings: &Settings, hushed: &AtomicBo
                 .map(|b| (i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).powi(2))
                 .sum::<f32>();
             if (power / (chunk.len() / 2).max(1) as f32).sqrt() > SOUND {
-                let _ = out.send(Message { head: json!({"event": "sound", "rec": settings.id}), block: Vec::new() });
+                (settings.events)(Event::Sound);
             }
             chunk.fill(0);
         }

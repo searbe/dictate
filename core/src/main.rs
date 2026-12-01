@@ -34,7 +34,6 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::os::fd::FromRawFd;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -74,7 +73,7 @@ fn main() {
             .clone()
     };
     let mut ears: HashMap<u64, live::Ear> = HashMap::new();
-    let mut recordings: HashMap<u64, record::Recording> = HashMap::new();
+    let mut recordings: HashMap<u64, Arc<record::Recording>> = HashMap::new();
     let mut calls: HashMap<u64, Arc<call::Call>> = HashMap::new();
     let llm = llm::Server::new();
     // What's asked of the language model's server, in the order it's asked, without holding anything else up
@@ -296,33 +295,35 @@ fn main() {
                 let strings = |value: &Value| -> Vec<String> {
                     value.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect()
                 };
+                let to = out.clone();
                 let settings = record::Settings {
-                    id: rec,
                     program: strings(&head["program"]),
                     path: head["path"].as_str().unwrap_or("").into(),
                     ear: ears.get(&ear).map(live::Ear::sender),
                     chunks: head["chunks"].as_bool().unwrap_or(false),
                     call: calls.get(&call).cloned(),
+                    events: Box::new(move |event| {
+                        let _ = to.send(match event {
+                            record::Event::Audio(chunk) => Message { head: json!({"event": "audio", "rec": rec}), block: chunk },
+                            record::Event::Lost(seconds) => Message { head: json!({"event": "lost", "rec": rec, "seconds": seconds}), block: Vec::new() },
+                            record::Event::Sound => Message { head: json!({"event": "sound", "rec": rec}), block: Vec::new() },
+                        });
+                    }),
                 };
-                match record::start(settings, out.clone()) {
+                match record::start(settings) {
                     Ok(recording) => {
-                        recordings.insert(rec, recording);
+                        recordings.insert(rec, Arc::new(recording));
                         answer(json!({}), Vec::new());
                     }
                     Err(err) => answer(json!({"error": err.to_string()}), Vec::new()),
                 }
             }
-            "hush" => {
-                if let Some(recording) = recordings.get(&rec) {
-                    recording.hushed.store(head["on"].as_bool().unwrap_or(false), Ordering::Relaxed);
-                }
-            }
+            "hush" => drop(recordings.get(&rec).map(|recording| recording.hush(head["on"].as_bool().unwrap_or(false)))),
             "stop" => match recordings.remove(&rec) {
-                Some(mut recording) => {
-                    unsafe { libc::kill(recording.child.id() as i32, libc::SIGTERM) };
-                    let _ = recording.stop.send(head["id"].clone());
-                    thread::spawn(move || recording.child.wait()); // (its exit is collected; nobody waits for it)
-                }
+                Some(recording) => drop(thread::spawn(move || {
+                    recording.stop();
+                    answer(json!({}), Vec::new());
+                })),
                 None => answer(json!({}), Vec::new()),
             },
             other => {
