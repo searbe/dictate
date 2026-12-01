@@ -1,4 +1,4 @@
-"""Telling voices apart: a voiceprint for each stretch of speech (NVIDIA's TitaNet small, via sherpa-onnx),
+"""Telling voices apart: a voiceprint for each stretch of speech (NVIDIA's TitaNet small, in dictate-core),
 matched against the voices heard so far in the transcript. A close enough match is the same person;
 otherwise it's someone new. When people reply without pausing, one stretch holds both of them: turns()
 finds where the voice changes within it, from voiceprints of short overlapping slices, so each part gets its
@@ -9,16 +9,11 @@ measures how well this works.
 
 Remembering voices is opt-in (data/voices.json): once on, a voice you name in a transcript is remembered,
 on this computer only, and named automatically in later transcripts. Turning it off forgets them all."""
-import os
-import pickle
-import subprocess
-import sys
-import threading
 from datetime import datetime
 
 import numpy as np
 
-from . import DATA, ROOT, store
+from . import DATA, ROOT, core, store
 
 MODEL = ROOT / "models/titanet_small.onnx"
 SEGMENTER = ROOT / "models/segmentation.onnx"  # pyannote's: where the voice changes, every ~17 ms
@@ -35,8 +30,6 @@ BRIEF = 0.7  # seconds: a run of a word or two shorter than this is another voic
 MERGE = {"wide": 0.5, "narrow": 0.7}  # a voice heard less than KNOWN seconds this like another (all their parts) is it
 SHORT_COUNTS = 0.3  # how much a short part counts towards its voice's sound, for each second of it
 REGROUP = 2  # times every part is given again to the voice it's closest to, after each new one
-_ex, _lock = None, threading.Lock()
-_segmenter, _elsewhere, _elsewhere_lock = None, None, threading.Lock()
 
 
 def available():
@@ -52,63 +45,14 @@ def changes(samples):
     hears who's talking in 10 s windows, every ~17 ms, however quick the turns. Only where it changes: who's
     talking is left to Voices (its speakers are only told apart within a window, and its clustering of them
     across windows splits one person in two, so it's kept fine-grained: every change it hears is a cut).
-    Better with some of what's said after a change than without (see transcript.AHEAD).
-
-    Worked out in a process of its own (this file, run as a program: started the first time, kept, started again
-    if it's gone), not here: sherpa-onnx keeps Python to itself for all of it, 3 s for 70 s of speech, and
-    nothing else in Dictate would run meanwhile: not its window, nor the threads reading the recordings (which
-    is how a call lost an eighth of its sound on 2026-12-01: osio.HELD). The other models let go of Python while
-    they work (measured the same day: 10 to 20 ms at most), so they stay here."""
-    global _elsewhere
-    with _elsewhere_lock:
-        for again in (True, False):
-            try:
-                if not _elsewhere or _elsewhere.poll() is not None:
-                    _elsewhere = subprocess.Popen([sys.executable, "-m", "dictate.voices"], cwd=ROOT,
-                                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-                pickle.dump(np.asarray(samples, np.float32), _elsewhere.stdin, protocol=5)
-                _elsewhere.stdin.flush()
-                return pickle.load(_elsewhere.stdout)
-            except (OSError, EOFError, pickle.UnpicklingError):
-                if _elsewhere:
-                    _elsewhere.kill()
-                _elsewhere = None
-                if not again:
-                    raise
-
-
-def _changes(samples):
-    """changes(), here."""
-    global _segmenter
-    import sherpa_onnx
-    if not _segmenter:
-        _segmenter = sherpa_onnx.OfflineSpeakerDiarization(sherpa_onnx.OfflineSpeakerDiarizationConfig(
-            segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
-                pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=str(SEGMENTER)),
-                num_threads=2),
-            embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(MODEL), num_threads=2),
-            clustering=sherpa_onnx.FastClusteringConfig(num_clusters=-1, threshold=0.3),
-            min_duration_on=0.2, min_duration_off=0.3))
-    found = _segmenter.process(samples).sort_by_start_time()
-    return sorted({b.start if b.start < a.end else (a.end + b.start) / 2
-                   for a, b in zip(found, found[1:]) if a.speaker != b.speaker})
+    Better with some of what's said after a change than without (see transcript.AHEAD). (In dictate-core.)"""
+    return core.ask("changes", np.ascontiguousarray(samples, np.float32).tobytes())[0]["changes"]
 
 
 def voiceprint(samples):
-    """samples: 16 kHz float32. A unit vector; voiceprints of the same voice point the same way."""
-    global _ex
-    import sherpa_onnx
-    with _lock:
-        if not _ex:
-            _ex = sherpa_onnx.SpeakerEmbeddingExtractor(sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-                model=str(MODEL), num_threads=2))
-        stream = _ex.create_stream()
-        stream.accept_waveform(16000, samples)
-        stream.input_finished()
-        v = np.array(_ex.compute(stream), np.float32)
-    if not v.size:  # too short to tell (a few ms): like nobody
-        return np.zeros(_ex.dim, np.float32)
-    return v / (np.linalg.norm(v) or 1)
+    """samples: 16 kHz float32. A unit vector; voiceprints of the same voice point the same way (all zeros, like
+    nobody, if it's too short to tell: a few ms). (In dictate-core.)"""
+    return np.frombuffer(core.ask("voiceprint", np.ascontiguousarray(samples, np.float32).tobytes())[1], np.float32)
 
 
 def turns(samples, narrow):
@@ -408,16 +352,3 @@ def forget(name):
     s = settings()
     s["voices"] = [v for v in s["voices"] if v["name"] != name]
     _save(s)
-
-
-
-if __name__ == "__main__":  # changes(), for the Dictate that started this, until it closes our input (or is gone)
-    asked, answers = sys.stdin.buffer, os.fdopen(os.dup(1), "wb")
-    os.dup2(2, 1)  # (anything the models print goes to the log, not in among the answers)
-    while True:
-        try:
-            samples = pickle.load(asked)
-        except EOFError:
-            break
-        pickle.dump(_changes(samples), answers)
-        answers.flush()

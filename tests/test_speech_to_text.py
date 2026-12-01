@@ -102,9 +102,10 @@ def test_what_is_being_said_is_previewed_growing_from_the_start(stt, monkeypatch
 
     assert words(live.finish()) == words(f"{ASK_NOT} {ASK_NOT}")  # (each stretch is punctuated on its own:
     # "for you, ask" or "for you. Ask", as the model sees it there)
-    later = previews[next(i for i, p in enumerate(previews) if p.startswith(ASK_NOT)):]
-    assert all(p.startswith(ASK_NOT) for p in later)
-    assert any(len(p) > len(ASK_NOT) + 10 for p in later)  # the second, growing behind it
+    later = [p for p in previews if len(p) > len(ASK_NOT) + 10]  # the second, growing behind the first: which
+    assert len(later) > 3 and all(p.startswith(ASK_NOT) for p in later)  # stays as it was first transcribed
+    assert len(set(later)) > 3  # (until the pause after it, the first is still being said, and is transcribed
+    # again each time: "for you. Ask" or "for you, ask", as the model sees it then)
 
 
 def heard(stt, parts):

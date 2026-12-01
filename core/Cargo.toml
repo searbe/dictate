@@ -1,0 +1,15 @@
+[package]
+name = "dictate-core"
+version = "0.1.0"
+edition = "2024"
+description = "Dictate's speech-to-text and voice models, as one program."
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+sherpa-onnx = "2.0.3"
+
+[profile.release]
+lto = "thin"
+strip = true

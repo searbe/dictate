@@ -1,0 +1,117 @@
+//! Dictate's speech-to-text and voice models, as one program: started by Dictate, which sends it requests and
+//! sound on its input and reads answers and events from its output (proto.rs) until it closes the input.
+//! Usage: dictate-core <models folder>
+//!
+//! Requests (the header's "op"; one with an "id" is answered with a header carrying the same "id"):
+//! - `load`: load the speech model now (else it's loaded when first needed).
+//! - `recognise`, with samples (f32): `text`, and `words` ([seconds into it, word]).
+//! - `stretches`, `pause`, with samples: `stretches` ([start, length], in samples) and, in a block, their sound.
+//! - `voiceprint`, with samples: a block of 192 f32 (a unit vector).
+//! - `changes`, with samples: `changes` (seconds: where the voice changes).
+//! - `ear`, `ear` (a number of Dictate's choosing), `whole`, `path`, `pause`, `text`, `preview`, `piece`: start
+//!   transcribing a recording as it's made (live.rs). Then `push` with 16-bit samples, `anew`, and `finish`
+//!   (answered with the whole `text`), each with its `ear`.
+mod live;
+mod models;
+mod proto;
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufReader, BufWriter};
+use std::os::fd::FromRawFd;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+
+use serde_json::{Value, json};
+
+use models::Models;
+use proto::{Message, floats};
+
+fn main() {
+    let folder = std::env::args().nth(1).expect("usage: dictate-core <models folder>");
+    // Answers go to what was our output; anything the models print goes to the log, not in among them.
+    let answers = unsafe {
+        let ours = libc::dup(1);
+        libc::dup2(2, 1);
+        File::from_raw_fd(ours)
+    };
+    let (out, outbox) = channel::<Message>();
+    thread::spawn(move || {
+        let mut answers = BufWriter::new(answers);
+        for message in outbox {
+            if proto::write(&mut answers, &message).is_err() {
+                std::process::exit(0); // Dictate's gone
+            }
+        }
+    });
+    let loaded: Arc<OnceLock<Arc<Models>>> = Arc::new(OnceLock::new());
+    let models = move || {
+        loaded
+            .get_or_init(|| match Models::load(&folder) {
+                Ok(models) => Arc::new(models),
+                Err(why) => {
+                    eprintln!("dictate-core: {why}");
+                    std::process::exit(1);
+                }
+            })
+            .clone()
+    };
+    let mut ears: HashMap<u64, Sender<live::In>> = HashMap::new();
+    let mut requests = BufReader::new(std::io::stdin().lock());
+    while let Ok(Some(Message { head, block })) = proto::read(&mut requests) {
+        let (id, to, models) = (head["id"].clone(), out.clone(), models.clone());
+        let answer = move |head: Value, block: Vec<u8>| {
+            let mut head = head;
+            head["id"] = id;
+            let _ = to.send(Message { head, block });
+        };
+        let ear = head["ear"].as_u64().unwrap_or(0);
+        match head["op"].as_str().unwrap_or("") {
+            "load" => drop(thread::spawn(move || {
+                models();
+                answer(json!({}), Vec::new());
+            })),
+            "recognise" => drop(thread::spawn(move || {
+                let heard = models().recognise(&floats(&block));
+                answer(json!({"text": heard.text, "words": heard.words}), Vec::new());
+            })),
+            "stretches" => drop(thread::spawn(move || {
+                let pause = head["pause"].as_f64().unwrap_or(models::PAUSE as f64) as f32;
+                let found = models().stretches(&floats(&block), pause);
+                let places: Vec<(usize, usize)> = found.iter().map(|(at, sound)| (*at, sound.len())).collect();
+                let sound: Vec<f32> = found.into_iter().flat_map(|(_, sound)| sound).collect();
+                answer(json!({"stretches": places}), proto::bytes(&sound));
+            })),
+            "voiceprint" => drop(thread::spawn(move || {
+                answer(json!({}), proto::bytes(&models().voiceprint(&floats(&block))));
+            })),
+            "changes" => drop(thread::spawn(move || {
+                answer(json!({"changes": models().changes(&floats(&block))}), Vec::new());
+            })),
+            "ear" => {
+                let settings = live::Settings {
+                    id: ear,
+                    whole: head["whole"].as_bool().unwrap_or(false),
+                    path: head["path"].as_str().map(String::from),
+                    pause: head["pause"].as_f64().map(|p| p as f32),
+                    text: head["text"].as_bool().unwrap_or(false),
+                    preview: head["preview"].as_f64().map(|p| p as f32),
+                    piece: (head["piece"].as_f64().unwrap_or(live::PIECE as f64) * models::RATE as f64) as usize,
+                };
+                let (inbox, from) = channel();
+                ears.insert(ear, inbox);
+                let out = out.clone();
+                thread::spawn(move || live::run(models(), settings, from, out));
+            }
+            "push" => drop(ears.get(&ear).map(|to| to.send(live::In::Push(block)))),
+            "anew" => drop(ears.get(&ear).map(|to| to.send(live::In::Anew))),
+            "finish" => match ears.remove(&ear) {
+                Some(to) => drop(to.send(live::In::Finish(head["id"].clone()))),
+                None => answer(json!({"text": ""}), Vec::new()),
+            },
+            other => eprintln!("dictate-core: unknown request {other:?}"),
+        }
+    }
+    std::process::exit(0); // Dictate closed our input (or is gone): so are we, whatever's still being worked out
+}
