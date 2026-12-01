@@ -83,16 +83,21 @@ fn main() -> glib::ExitCode {
 }
 
 /// `--shot <page> <out.png>`: the app, started on the data in $DICTATE_DATA (with no hotkey, and no speech model
-/// loaded), with the Dictate window open on page (dictations, transcripts, refinements, voices or settings);
-/// a picture of that window is saved to out.png, and it quits. For looking at a page while working on it, in
-/// the tests' isolated desktop: never on your own.
+/// loaded), with the Dictate window open on page (dictations, transcripts, refinements, voices or settings;
+/// or share: the window asking which transcripts to give Claude Code); a picture of that window is saved to
+/// out.png, and it quits. For looking at a page while working on it, in the tests' isolated desktop: never on
+/// your own.
 fn shoot(app: &Application, page: &str, out: &str) {
     unsafe { std::env::set_var("DICTATE_NO_LOAD", "1") };
     let dictate = app::App::start(app, paths::data(), ports::real(paths::root(), |_| {}), app::Pace::default());
-    dictate.open_hub(page, true, hub::Args::default());
+    // (share: not a page, but the window asking which transcripts to give Claude Code, on a sample request)
+    let asking = (page == "share").then(|| share_window::sample(&dictate));
+    if asking.is_none() {
+        dictate.open_hub(page, true, hub::Args::default());
+    }
     let (app, out) = (app.clone(), out.to_string());
     glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
-        let window = dictate.hub.borrow().as_ref().map(|hub| hub.win.clone());
+        let window = asking.or_else(|| dictate.hub.borrow().as_ref().map(|hub| hub.win.clone()));
         match window.map(|window| harness::widgets::screenshot(&window, &out)) {
             Some(Ok(())) => println!("{out}"),
             other => eprintln!("no picture: {other:?}"),
