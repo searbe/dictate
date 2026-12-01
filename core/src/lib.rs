@@ -17,6 +17,7 @@ pub mod live;
 pub mod llm;
 pub mod models;
 pub mod paths;
+pub mod prompts;
 pub mod proto;
 pub mod record;
 pub mod store;
