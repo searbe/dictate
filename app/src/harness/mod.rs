@@ -69,7 +69,7 @@ struct TestSpeech {
     real: Arc<dyn Speech>,
 }
 
-struct TestRecording;
+struct TestRecording(Arc<dyn microphone::Recording>);
 
 impl Recording for TestRecording {
     fn stop(&self) {
@@ -77,7 +77,7 @@ impl Recording for TestRecording {
     }
 
     fn moving(&self) -> Option<Arc<dyn microphone::Recording>> {
-        Some(Arc::new(Moved { ear: None }))
+        Some(self.0.clone()) // (the same one each time: it's followed, and later no longer, by which it is)
     }
 }
 
@@ -92,9 +92,7 @@ impl microphone::Recording for Moved {
         if let Some(ear) = &self.ear {
             ear.anew();
         }
-        if self.ear.is_some() || true {
-            event("listening_anew", json!({"source": "mic"}));
-        }
+        event("listening_anew", json!({"source": "mic"}));
         true
     }
 }
@@ -122,7 +120,7 @@ impl Speech for TestSpeech {
         if let Some(saying) = saying {
             self.world.said.lock().unwrap().insert(path.into(), saying);
         }
-        Ok(Arc::new(TestRecording))
+        Ok(Arc::new(TestRecording(Arc::new(Moved { ear: None }))))
     }
 
     fn hear(&self, path: &Path) -> Arc<dyn Hearing> {
@@ -144,7 +142,7 @@ struct TestSources {
 struct TestSource {
     hushed: Arc<AtomicBool>,
     ear: Option<live::Ear>,
-    mic: bool,
+    moved: Option<Arc<dyn microphone::Recording>>, // the microphone's: what's moved when the microphone changes
 }
 
 impl session::Source for TestSource {
@@ -160,7 +158,7 @@ impl session::Source for TestSource {
     }
 
     fn moving(&self) -> Option<Arc<dyn microphone::Recording>> {
-        self.mic.then(|| Arc::new(Moved { ear: self.ear.clone() }) as Arc<dyn microphone::Recording>)
+        self.moved.clone()
     }
 }
 
@@ -201,7 +199,8 @@ impl session::Sources for TestSources {
             ear
         });
         event("recording", json!({"path": path, "speakers": speakers, "echo_cancel": !speakers, "mic": mic}));
-        Ok(Arc::new(TestSource { hushed, ear, mic: !speakers }))
+        let moved = (!speakers).then(|| Arc::new(Moved { ear: ear.clone() }) as Arc<dyn microphone::Recording>);
+        Ok(Arc::new(TestSource { hushed, ear, moved }))
     }
 
     fn models(&self) -> Arc<dyn Fn() -> Arc<Models> + Send + Sync> {
