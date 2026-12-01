@@ -1209,24 +1209,3 @@ mod tests {
         assert_eq!(marks_of(&found), HashMap::from([(0, 0), (2, 1)]));
     }
 }
-
-// What the tests do to the big text box (still to come with the page).
-pub fn test_hover_text(_text: Option<&str>) {}
-
-pub fn test_right_click_text(_text: &str) -> Vec<(String, bool)> {
-    Vec::new()
-}
-
-pub fn test_choose_from_menu(_label: &str) {}
-
-pub fn test_highlighted() -> Vec<String> {
-    Vec::new()
-}
-
-pub fn test_scroll(_to: Option<serde_json::Value>, _by_user: bool) -> serde_json::Value {
-    serde_json::json!({})
-}
-
-pub fn test_panes() -> Vec<serde_json::Value> {
-    Vec::new()
-}
