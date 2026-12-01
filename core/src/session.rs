@@ -774,7 +774,7 @@ mod tests {
         fn chat(&self, _system: &str, _user: &str, _max: u64, _temperature: f64, schema: Option<&Value>, _timeout: Duration, _hold: bool) -> Result<String, Wrong> {
             Ok(match schema {
                 Some(_) => json!({"topics": [{"topic": 0, "title": "The plan", "said": "Shipping on Monday.", "lines": [1]}]}).to_string(),
-                None => "It was said.".into(),
+                None => "## Summary\n- It was said.".into(),
             })
         }
 
