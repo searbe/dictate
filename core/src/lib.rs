@@ -21,6 +21,7 @@ pub fn log_line(text: &str) {
 }
 
 pub mod activewin;
+pub mod audio;
 pub mod call;
 pub mod capture;
 pub mod echo;
@@ -44,4 +45,5 @@ pub mod settings;
 pub mod store;
 pub mod summary;
 pub mod topics;
+pub mod transcripts;
 pub mod voices;

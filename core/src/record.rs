@@ -15,7 +15,7 @@
 //! **Hushed** (the transcript's paused), silence is saved and passed on instead of what's heard; what's heard is
 //! still listened to, and a `sound` event sent for each tenth of a second louder than SOUND.
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -25,9 +25,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 use serde_json::{Value, json};
 
+use crate::audio::Opus;
 use crate::call::Call;
 use crate::live::In;
 use crate::models::RATE;
@@ -37,7 +37,6 @@ const HELD: libc::c_int = 4 << 20; // bytes the socket holds: at least 58 s, as 
 const GAP: f64 = 1.0; // seconds a recording may be behind the clock before the difference is made up with silence
 const SOUND: f32 = 0.01; // loudness (RMS, full scale 1) of a tenth of a second heard while hushed that counts
 const PIECE: usize = RATE / 5; // bytes read at a time: a tenth of a second
-const FRAME: usize = RATE / 50; // samples in an Opus packet: 20 ms
 
 pub struct Recording {
     pub child: Child,
@@ -163,89 +162,4 @@ fn waiting(socket: &UnixStream) -> usize {
     let mut bytes: libc::c_int = 0;
     unsafe { libc::ioctl(socket.as_raw_fd(), libc::FIONREAD, &mut bytes) };
     bytes.max(0) as usize
-}
-
-/// An Ogg Opus file being written (RFC 7845): 16 kHz mono in 20 ms packets, a page a second.
-struct Opus {
-    encoder: opus::Encoder,
-    pages: PacketWriter<'static, BufWriter<File>>,
-    waiting: Vec<i16>,        // less than a packet's worth: encoded with what comes next
-    held: Option<Vec<u8>>,    // the last packet encoded: written once it's known whether it's the last of all
-    packets: u64,
-    samples: u64,             // heard so far
-    lead: u64,                // samples (at 48 kHz, as Ogg Opus counts) a player skips at the start
-}
-
-const SERIAL: u32 = 0x44696374; // "Dict": the stream's number within the file (there's only the one)
-
-impl Opus {
-    fn new(file: File) -> io::Result<Self> {
-        let oops = |err: opus::Error| io::Error::other(err.to_string());
-        let mut encoder = opus::Encoder::new(RATE as u32, opus::Channels::Mono, opus::Application::Audio).map_err(oops)?;
-        let lead = encoder.get_lookahead().map_err(oops)? as u64 * (48000 / RATE as u64);
-        let mut pages = PacketWriter::new(BufWriter::new(file));
-        let mut head = b"OpusHead\x01\x01".to_vec(); // version 1, one channel
-        head.extend((lead as u16).to_le_bytes());
-        head.extend((RATE as u32).to_le_bytes()); // (what it was recorded at: for information)
-        head.extend([0, 0, 0]); // no gain; mono or stereo, in the usual order
-        pages.write_packet(head, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
-        let mut tags = b"OpusTags".to_vec();
-        tags.extend(7u32.to_le_bytes());
-        tags.extend(b"Dictate");
-        tags.extend(0u32.to_le_bytes());
-        pages.write_packet(tags, SERIAL, PacketWriteEndInfo::EndPage, 0)?;
-        Ok(Self { encoder, pages, waiting: Vec::new(), held: None, packets: 0, samples: 0, lead })
-    }
-
-    fn write(&mut self, chunk: &[u8]) -> io::Result<()> {
-        self.waiting.extend(chunk.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
-        self.samples += chunk.len() as u64 / 2;
-        let whole = self.waiting.len() / FRAME * FRAME;
-        let frames: Vec<i16> = self.waiting.drain(..whole).collect();
-        for frame in frames.chunks(FRAME) {
-            self.packet(frame, false)?;
-        }
-        Ok(())
-    }
-
-    fn packet(&mut self, frame: &[i16], last: bool) -> io::Result<()> {
-        let encoded = self.encoder.encode_vec(frame, 4000).map_err(|err| io::Error::other(err.to_string()))?;
-        if let Some(before) = self.held.replace(encoded) {
-            self.put(before, false)?;
-        }
-        if last {
-            let held = self.held.take().unwrap();
-            self.put(held, true)?;
-        }
-        Ok(())
-    }
-
-    fn put(&mut self, packet: Vec<u8>, last: bool) -> io::Result<()> {
-        self.packets += 1;
-        let (end, position) = if last {
-            // (where the sound really ends: a player drops the rest of the last packet)
-            (PacketWriteEndInfo::EndStream, self.lead + self.samples * (48000 / RATE as u64))
-        } else if self.packets % 50 == 0 {
-            (PacketWriteEndInfo::EndPage, self.packets * 960)
-        } else {
-            (PacketWriteEndInfo::NormalPacket, self.packets * 960)
-        };
-        self.pages.write_packet(packet, SERIAL, end, position)?;
-        if self.packets % 50 == 0 {
-            self.pages.inner_mut().flush()?; // (on disk a second at a time: what's recorded outlasts a crash)
-        }
-        Ok(())
-    }
-
-    fn finish(mut self) -> io::Result<()> {
-        // The encoder is `lead` behind: a packet or two of silence more brings out the end of what was heard.
-        let mut rest = std::mem::take(&mut self.waiting);
-        let through = (rest.len() + (self.lead as usize).div_ceil(48000 / RATE)).div_ceil(FRAME).max(1) * FRAME;
-        rest.resize(through, 0);
-        let frames = rest.len() / FRAME;
-        for (k, frame) in rest.chunks(FRAME).enumerate() {
-            self.packet(frame, k == frames - 1)?;
-        }
-        self.pages.inner_mut().flush()
-    }
 }

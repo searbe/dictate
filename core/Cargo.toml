@@ -14,6 +14,7 @@ name = "dictate-core"
 path = "src/main.rs"
 
 [dependencies]
+chrono = "0.4"
 evdev = "0.13"
 libc = "0.2"
 nalgebra = "0.33"
