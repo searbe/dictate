@@ -16,11 +16,13 @@
 //!   start recording (record.rs); answered once it has, or with `error`. Then `hush`, `on`, and `stop`
 //!   (answered once everything recorded is saved and passed on), each with its `rec`.
 //! - `call`, `call` (a number of Dictate's choosing), `voices`, `segmenter` (which of those models are there):
-//!   a call being transcribed (call.rs). An `ear` started with its `call` and `who` ("me" or "them") sends what
-//!   it hears there, not to Dictate; a `record` with its `call` passes it what the speakers play. Then `known`
-//!   (the voices Dictate can tell words apart by: [voice, voiceprint]), `played` with 16-bit samples (the
-//!   speakers', when nothing records them), and `end_call`, once its ears have finished (answered once
-//!   everything heard has been sent).
+//!   `remembered` ([name, voiceprint]: voices to recognise): a call being transcribed (call.rs), which sends
+//!   `transcript` events. An `ear` started with its `call` and `who` ("me" or "them") sends what it hears
+//!   there, not to Dictate; a `record` with its `call` passes it what the speakers play. Then, each with its
+//!   `call`: `mute` (`who`, `on`), `rename` (`label`, `name`: answered with the voice's `sound`),
+//!   `voiceprints` (answered with `voices`: [label, sound]), `say` and `previewing` (a stretch, or what's being
+//!   said, given whole: Dictate's tests), `played` with 16-bit samples (the speakers', when nothing records
+//!   them), and `end_call`, once its ears have finished (answered once everything heard is in the transcript).
 mod call;
 mod echo;
 mod live;
@@ -168,23 +170,38 @@ fn main() {
             })),
             "call" => {
                 let flag = |name: &str| head[name].as_bool().unwrap_or(false);
-                calls.insert(call, call::Call::new(call, models(), flag("voices"), flag("segmenter"), out.clone()));
+                let remembered = head["remembered"].as_array().into_iter().flatten().map(|voice| {
+                    let print = voice[1].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+                    (voice[0].as_str().unwrap_or("").to_string(), print)
+                });
+                let loaded = Arc::new(models.clone());
+                let new = call::Call::new(call, loaded, flag("voices"), flag("segmenter"), remembered.collect(), out.clone());
+                calls.insert(call, new);
                 answer(json!({}), Vec::new());
             }
-            "known" => {
-                if let Some(call) = calls.get(&call) {
-                    let known = head["known"].as_array().into_iter().flatten().map(|voice| {
-                        let print = voice[1].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
-                        (voice[0].as_u64().unwrap_or(0) as usize, print)
-                    });
-                    call.know(known.collect());
+            "say" | "previewing" | "mute" | "rename" | "voiceprints" => {
+                let Some(call) = calls.get(&call).cloned() else {
+                    answer(json!({}), Vec::new());
+                    continue;
+                };
+                let text = |name: &str| head[name].as_str().unwrap_or("").to_string();
+                let (who, start) = (text("who"), head["start"].as_f64().unwrap_or(0.0));
+                match head["op"].as_str().unwrap_or("") {
+                    "say" => {
+                        let print: Vec<f64> = floats(&block).iter().map(|x| *x as f64).collect();
+                        call.say(&who, start, head["end"].as_f64().unwrap_or(start), &text("text"), (!print.is_empty()).then_some(print));
+                    }
+                    "previewing" => call.previewing(&who, start, head["text"].as_str().map(String::from)),
+                    "mute" => call.mute(&who, head["on"].as_bool().unwrap_or(false)),
+                    "rename" => answer(json!({"sound": call.rename(&text("label"), &text("name"))}), Vec::new()),
+                    _ => answer(json!({"voices": call.voiceprints()}), Vec::new()),
                 }
             }
             "played" => drop(calls.get(&call).map(|call| call.played(&block))),
             "end_call" => match calls.remove(&call) {
                 Some(call) => drop(thread::spawn(move || {
                     call.end();
-                    answer(json!({}), Vec::new());
+                    answer(json!({"voices": call.voiceprints()}), Vec::new()); // (as they are in the end)
                 })),
                 None => answer(json!({}), Vec::new()),
             },

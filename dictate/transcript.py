@@ -41,12 +41,10 @@ JOIN = 10  # seconds: a stretch this soon after the same person's last one conti
 LOST = 5.0  # seconds of a call not recorded (lost on their way to Dictate) before it first says so
 PAUSE = 1.2  # seconds of silence that end a stretch: transcribed whole, more around each word makes it clearer
 PIECE = 0.4  # but who said it is worked out between its shorter pauses, where people usually take turns
-ECHO = 0.6  # share of a stretch's words also heard through the speakers at the same time, for it to be an echo
 STAMP = "%Y-%m-%d %H.%M.%S"  # a transcript's file name: when it started
 AHEAD = 10.0  # seconds of the speakers heard after a stretch before it's split between voices (the segmenter
 WINDOW = 60.0  # tells a change better hearing what follows), and how much before it the segmenter hears too
 RECENT = 300.0  # seconds of the speakers kept for that: longer than a stretch can be, plus both of those
-PENDING, UNKNOWN = "pending", -1  # a stretch from the speakers still to be split between voices; whose it is so far
 LASTED = re.compile(r"^Lasted (.+), until (\d\d):(\d\d)\.$", re.M)
 PARAGRAPH = re.compile(r"^\*\*(\d\d:\d\d:\d\d) (.+?):\*\* (.*)$", re.M)
 
@@ -380,11 +378,10 @@ class Session:
             self.started += timedelta(seconds=1)
         stamp = f"{self.started:{STAMP}}"
         self.path = FOLDER / f"{stamp}.md"
-        self.heard = []  # (who, start, end, text, voice id or None), in seconds since the start
-        self.voices = voices.Voices(voices.remembered()) if voices.available() else None
-        self.pending = set()  # the starts of the speakers' stretches in the transcript not split between voices yet
-        self.previewing = {}  # who: (start, text) of what they're saying, before it's transcribed whole
-        self.muted = {who: [] for who, _ in SOURCES}  # [start, end] (end None: still muted)
+        self.voices = voices.available()  # whether the speakers' voices are told apart (the voice model is there)
+        self.said = []  # what's in the transcript, in time order: (who, start, end, text, who's name, whether it's
+        # still to be split between voices), in seconds since the start; and what's being said, not yet
+        self.saying = []  # transcribed whole: (start, who's name, text). Both as dictate-core last sent them.
         self.paused = self.stopped = self.deleted = False
         self.resumed = 0.0  # when it was last resumed
         self.added = 0.0  # when something kept was last added to it
@@ -392,7 +389,8 @@ class Session:
         self.last_merge = self.now()
         self.summary, self.last_summary = summary.Summary(), self.now()
         self.gpu_free_for = 0.0  # seconds the GPU has been free while the smaller model is loaded on the CPU
-        self.call = stt.Call(self.from_core, voices=bool(self.voices), segmenter=voices.segmenter_available())
+        self.call = stt.Call(self.from_core, voices=self.voices, segmenter=voices.segmenter_available(),
+                             remembered=voices.remembered())
         llm.server.keep(True)  # the model, loaded for the whole call (from now, so it's ready for the first topics)
         llm.server.warm(hold=False)
         GLib.timeout_add(int(topics.TICK * 1000), self.tick)
@@ -429,94 +427,45 @@ class Session:
             self.say_lost = 2 * self.lost
             self.on_lost(self.lost)
 
-    def from_core(self, head, prints):
-        """What dictate-core has made of what the call's ears heard (stt.Call; on core.py's reader thread)."""
-        if head["event"] == "preview":
-            return GLib.idle_add(self._preview, head["who"], head["start"], head["text"])
-        heard, prints = [], list(prints)
-        for part in head["parts"]:
-            voice = PENDING if head["pending"] else None  # (pending: whose it is, provisionally, until it's settled)
-            if part["voice"]:
-                voice = (prints.pop(0), part["end"] - part["start"], part["narrow"], part["likely"])
-            heard.append(((head["who"], part["start"], part["end"], part["text"]), voice))
-        if head["event"] == "settled":
-            GLib.idle_add(self._settled, head["stretch"], heard)
-        else:
-            GLib.idle_add(self._add, head["who"], heard)
+    def from_core(self, head):
+        """The transcript, as dictate-core has it now (stt.Call; on core.py's reader thread)."""
+        GLib.idle_add(self._changed, head)
+
+    def _changed(self, head):
+        said, self.saying = [tuple(line) for line in head["lines"]], [tuple(saying) for saying in head["previews"]]
+        if head["added"]:
+            self.added = self.now()
+        if said != self.said:
+            self.said = said
+            self.save()
+        self.on_change()
 
     def hear(self, who, start, end, text, samples=None, words=None):
         """A stretch of speech, whole, with nothing to work out (the tests' stand-ins for stt.Live give these;
-        a real call's stretches come through from_core)."""
-        voice = (voices.voiceprint(samples), end - start, False) if who == "them" and self.voices else None
-        GLib.idle_add(self._add, who, [((who, start, end, text), voice)])
-
-    def _add(self, who, heard):
-        for stretch, voice in heard:
-            if voice == PENDING:  # until it's settled: the voice heard last, as most stretches carry on from it
-                self.pending.add(stretch[1])
-                vid = len(self.voices.of) - 1 if self.voices.of else UNKNOWN
-            else:
-                vid = self.voices.voice(*voice) if voice else None
-            self.heard.append((*stretch, vid))
-        them = [h for h in self.heard if h[0] == "them"]
-        if any(not self.left_out(*stretch, them) for stretch, _ in heard):
-            self.added = self.now()
-        if self.voices:
-            self.call.know(self.voices.told_apart())  # (those it can tell words apart by, from now)
-        self.previewing.pop(who, None)  # now transcribed whole
-        self.save()
-        self.on_change()
-
-    def _settled(self, start, heard):
-        """A stretch from the speakers has been split between voices: its parts replace it."""
-        self.heard = [h for h in self.heard if not (h[0] == "them" and h[1] == start)]
-        self.pending.discard(start)
-        self._add("them", heard)
-        return False
+        a real call's stretches reach dictate-core's call from its ears)."""
+        self.call.say(who, start, end, text, voices.voiceprint(samples) if who == "them" and self.voices else None)
 
     def preview(self, who, start, text, samples=None, at=None):
         """What who is saying so far (from the tests' stand-ins for stt.Live: see hear)."""
-        GLib.idle_add(self._preview, who, start, text)
-
-    def _preview(self, who, start, text):
-        if not self.stopped:
-            if text:
-                self.previewing[who] = (start, text)
-            else:  # the speakers, not you
-                self.previewing.pop(who, None)
-            self.on_change()
+        self.call.previewing(who, start, text)
 
     def previews(self):
         """[(clock, who's name, text)]: what's being said, not yet transcribed whole (not when it would be
         left out of the transcript: muted, or the microphone's echo of the speakers)."""
-        out, them = [], self.previewing.get("them")
-        for who, (start, text) in sorted(self.previewing.items(), key=lambda p: p[1][0]):
-            if self.left_out(who, start, self.now(), text,
-                             [("them", them[0], self.now(), them[1], None)] if them else []):
-                continue
-            name = "…" if who == "them" and self.voices else NAMES[who]  # whose voice it is comes once it's whole
-            out.append((f"{self.started + timedelta(seconds=start):%H:%M:%S}", name, text))
-        return out
+        clock = lambda start: f"{self.started + timedelta(seconds=start):%H:%M:%S}"
+        return [(clock(start), name, text) for start, name, text in self.saying]
 
     def rename(self, label, name):
         """Name the voice shown as label (naming two voices the same makes them one), and remember it if
         remembering voices is on."""
         name = clean_name(name)
-        vid = self.voices.find(label) if self.voices else None
-        if not name or vid is None:
-            return
-        vid = self.voices.rename(vid, name)
-        voices.remember(name, self.voices.vector(vid).tolist())
-        self.save()
-        self.on_change()
+        sound = self.call.rename(label, name) if name and self.voices else None
+        if sound is not None:  # (None: no voice is shown as label)
+            voices.remember(name, sound)
 
     def mute(self, who, on):
         """Leave out what who says from now (on) until mute(who, False)."""
-        spans = self.muted[who]
-        if on and not (spans and spans[-1][1] is None):
-            spans.append([self.now(), None])
-        elif not on and spans and spans[-1][1] is None:
-            spans[-1][1] = self.now()
+        self.call.mute(who, on)
 
     def mic_recorder(self):
         """The recorder of the microphone (the one microphone.py moves, if the microphone changes)."""
@@ -531,7 +480,7 @@ class Session:
         self.paused = on
         for rec in self.recorders:
             rec.hush(on)
-        for who in self.muted:
+        for who, _ in SOURCES:
             self.mute(who, on)
         self.on_change()
 
@@ -583,8 +532,7 @@ class Session:
     def lines(self):
         """[(start, who's name, text)]: what's in the transcript, a line per stretch (once it's known who said it:
         not those still to be split between voices)."""
-        return [(start, self.name(who, vid), text) for who, start, _, text, vid in self.kept()
-                if not (who == "them" and start in self.pending)]
+        return [(start, name, text) for _, start, _, text, name, pending in self.said if not pending]
 
     def tick(self):
         """Every few seconds: sort what's been said into topics, when it's due."""
@@ -729,27 +677,9 @@ class Session:
 
     # --- what's in the transcript ---
     def kept(self):
-        """What was heard, minus what was muted and the microphone's echoes of the speakers, in time order."""
-        them = [h for h in self.heard if h[0] == "them"]
-        return sorted((h for h in self.heard if not self.left_out(*h[:4], them)), key=lambda h: h[1])
-
-    def left_out(self, who, start, end, text, them):
-        """Whether what who said from start to end is left out: muted, or (me) an echo of them saying it."""
-        if any(a < end and (b is None or b > start) for a, b in self.muted[who]):
-            return True
-        words = set(re.findall(r"\w+", text.lower()))
-        if who != "me" or not words:
-            return False
-        heard = set()  # what they said at the same moment, give or take a second (a stretch here can span
-        for _, s, e, t, _ in them:  # several of theirs: the microphone and the speakers pause at different times)
-            if s < end + 1 and e > start - 1:
-                heard |= set(re.findall(r"\w+", t.lower()))
-        return len(words & heard) >= ECHO * len(words)
-
-    def name(self, who, vid):
-        if vid == UNKNOWN:  # the first stretch from the speakers, not split between voices yet
-            return "…"
-        return self.voices.label(vid) if vid is not None else NAMES[who]
+        """What was heard, minus what was muted and the microphone's echoes of the speakers, in time order:
+        [(who, start, end, text, who's name)]."""
+        return [line[:5] for line in self.said]
 
     def paragraphs(self):
         """[(clock time, who's name, text)]: each person's consecutive stretches on one topic run together."""
@@ -759,8 +689,7 @@ class Session:
         """[[clock, who, text, topic index or None]]. What's not sorted into topics yet carries on the topic
         before it, so a paragraph isn't split until it's known that the topic changed."""
         out, last = [], None
-        for who, start, end, text, vid in self.kept():
-            name = self.name(who, vid)
+        for _, start, end, text, name in self.kept():
             topic = self.topics.of.get(start) if start in self.asked else (last and last[2])
             if last and last[0] == name and start - last[1] < JOIN and topic == last[2]:
                 out[-1][2] += " " + text
@@ -789,4 +718,4 @@ class Session:
         else:  # (one that was only there to say it was waiting)
             summary_file(self.path).unlink(missing_ok=True)
         if self.voices and voices.remembering():  # so its voices can be named, and remembered, later
-            store.write_json(voiceprints(self.path), self.voices.labelled())
+            store.write_json(voiceprints(self.path), self.call.voiceprints())

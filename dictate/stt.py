@@ -132,35 +132,59 @@ class Live:
 
 class Call:
     """A call being transcribed, in dictate-core (core/src/call.rs): what its ears (Live(call=, who=)) hear is
-    worked out there into who said what: the microphone's stretches cut at their short pauses, without the
-    speakers' echoes; the speakers' split between voices. heard(head, prints) is given each event, on core.py's
-    reader thread (it mustn't wait for dictate-core): "heard" and "settled" (parts of a stretch, and prints: a
-    voiceprint for each part whose "voice" is true, in order) and "preview". voices, segmenter: whether those
-    models are there."""
+    worked out there into who said what, and kept: the microphone's stretches cut at their short pauses, without
+    the speakers' echoes; the speakers' split between voices, each part given to the voice it sounds like.
+    changed(head) is given the transcript each time it changes, on core.py's reader thread (it mustn't wait for
+    dictate-core): head["lines"] ([who, start, end, text, who's name, whether it's still to be split between
+    voices], in time order), head["previews"] ([start, who's name, text]: what's being said now) and
+    head["added"] (something was added to it just now). voices, segmenter: whether those models are there;
+    remembered: [(name, voiceprint)] of voices to recognise."""
 
-    def __init__(self, heard, voices=True, segmenter=True):
-        self.heard = heard
+    def __init__(self, changed, voices=True, segmenter=True, remembered=()):
+        self.changed, self.last = changed, None
         self.id = core.listen(self._event)
-        core.ask("call", call=self.id, voices=voices, segmenter=segmenter)
+        core.ask("call", call=self.id, voices=voices, segmenter=segmenter,
+                 remembered=[[name, np.asarray(v).tolist()] for name, v in remembered])
 
     def _event(self, head, block):
         if head["event"] != "gone":  # (dictate-core stopped: whoever's recording says so, see osio.Recorder)
-            self.heard(head, np.frombuffer(block, np.float32).reshape(-1, 192))
+            self.changed(head)
 
-    def know(self, known):
-        """The voices heard long enough to tell words apart by: {voice: unit vector}."""
-        core.send({"op": "known", "call": self.id, "known": [[v, np.asarray(c).tolist()] for v, c in known.items()]})
+    def say(self, who, start, end, text, voiceprint=None):
+        """A stretch, whole, with nothing to work out (the tests say what's heard this way)."""
+        block = b"" if voiceprint is None else np.ascontiguousarray(voiceprint, np.float32).tobytes()
+        core.send({"op": "say", "call": self.id, "who": who, "start": start, "end": end, "text": text}, block)
+
+    def previewing(self, who, start, text):
+        """What who is saying so far (None: nothing, after all), given whole: as say()."""
+        core.send({"op": "previewing", "call": self.id, "who": who, "start": start, "text": text})
+
+    def mute(self, who, on):
+        """Leave out what who says from now (on), or keep it again."""
+        core.send({"op": "mute", "call": self.id, "who": who, "on": on})
+
+    def rename(self, label, name):
+        """Name the voice shown as label (naming two voices the same makes them one): its sound (to remember it
+        by), or None if no voice is shown as label."""
+        return core.ask("rename", call=self.id, label=label, name=name)[0].get("sound")
+
+    def voiceprints(self):
+        """{what each voice in the transcript is called: its sound}."""
+        return dict(core.ask("voiceprints", call=self.id)[0].get("voices", [])) if self.last is None else self.last
 
     def played(self, chunk):
         """More of what the speakers play (16-bit samples), when no osio.Recorder(call=) records them."""
         core.send({"op": "played", "call": self.id}, bytes(chunk))
 
     def end(self):
-        """Once its ears have finished: returns when everything heard has been given to heard()."""
+        """Once its ears have finished: returns when everything heard is in the transcript, and changed() has
+        been given it. From then on voiceprints() gives them as they were in the end, and nothing else here does
+        anything: dictate-core has let go of the call."""
         try:
-            core.ask("end_call", call=self.id)
+            self.last = dict(core.ask("end_call", call=self.id)[0].get("voices", []))
         except core.Gone:
             log.warning("dictate-core stopped before the call ended: what it hadn't sent yet is lost")
+            self.last = {}
         core.forget(self.id)
 
 

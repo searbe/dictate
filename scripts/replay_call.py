@@ -32,12 +32,11 @@ def session(stem, out, remembered=()):
     """A Session as Session() makes one, without its recorders, model or timers."""
     s = transcript.Session.__new__(transcript.Session)
     s.started, s.t0, s.on_change = datetime.strptime(Path(stem).name, transcript.STAMP), time.monotonic(), lambda: None
-    s.path, s.heard, s.voices, s.pending = Path(out), [], voices.Voices(remembered), set()
-    s.previewing, s.muted = {}, {who: [] for who, _ in transcript.SOURCES}
+    s.path, s.voices, s.said, s.saying = Path(out), True, [], []
     s.paused = s.stopped = s.asking = s.deleted = False
     s.resumed = s.added = 0.0
     s.topics, s.asked, s.summary = topics.Topics(), set(), summary.Summary()
-    s.call = stt.Call(s.from_core, voices=True, segmenter=voices.segmenter_available())
+    s.call = stt.Call(s.from_core, voices=True, segmenter=voices.segmenter_available(), remembered=remembered)
     return s
 
 
@@ -81,13 +80,13 @@ def main():
 
     names = [who for _, who, _ in s.paragraphs()]
     print(f"{len(names)} paragraphs, written to {out}")
-    centres, heard = s.voices.centres(), {}
-    for v, seconds in zip(s.voices.of, s.voices.seconds):
-        heard[v] = heard.get(v, 0.0) + seconds
-    label = lambda v: s.voices.label(s.voices.of.index(v))
+    centres, heard = {name: np.array(v) for name, v in s.call.voiceprints().items()}, {}
+    for who, start, end, _, name in s.kept():
+        if who == "them":
+            heard[name] = heard.get(name, 0.0) + end - start
     for v in centres:
-        alike = ", ".join(f"{label(o)} {float(centres[v] @ centres[o]):.2f}" for o in centres if o != v)
-        print(f"  {label(v)}: {names.count(label(v))} paragraphs, {heard[v]:.0f} s heard; alike: {alike or '-'}")
+        alike = ", ".join(f"{o} {float(centres[v] @ centres[o]):.2f}" for o in centres if o != v)
+        print(f"  {v}: {names.count(v)} paragraphs, {heard.get(v, 0):.0f} s heard; alike: {alike or '-'}")
     if "Me" in names:
         print(f"  Me: {names.count('Me')} paragraphs")
 

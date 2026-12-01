@@ -1,18 +1,21 @@
 //! A call being transcribed: what its two ears (the microphone's, "me", and the speakers', "them") hear is
-//! worked out here into who said what, and sent to Dictate as text: `heard` events, `settled` events (a stretch
-//! from the speakers, split between voices once more has been heard) and `preview` events.
+//! worked out here into who said what, and kept: the transcript so far. Each time it changes, Dictate is sent
+//! all of it (a `transcript` event): its lines in time order, each with who said it, and what's being said now.
+//! Left out of it: what's said while muted, and what the microphone hears that the speakers said at the same
+//! moment (an echo that got past echo.rs: the same words, ECHO of them).
 //!
 //! - **Me:** each stretch is cut at its short pauses (PIECE), so that the speakers' echo in it can be left out
 //!   (echo.rs) and you kept.
 //! - **Them:** each stretch is sent whole at once (`pending`: whose it is, provisionally), then, once AHEAD
 //!   seconds more of the speakers have been heard (the segmentation model tells a change of voice better
 //!   hearing what follows), cut where the voice changes, each change moved to the gap between words, and sent
-//!   again as its parts, each with a voiceprint for Dictate to tell whose it is. Without the segmentation
-//!   model, it's cut by voiceprints alone (voices.rs: turns, and by_word once Dictate knows two voices).
+//!   kept again as its parts, each given to the voice it sounds like (voices.rs). Without the segmentation
+//!   model, it's cut by voiceprints alone (turns, and by_word once two voices have been heard for a while).
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustfft::{FftPlanner, num_complex::Complex};
 use serde_json::{Value, json};
@@ -21,18 +24,84 @@ use crate::echo::Echo;
 use crate::live::Heard;
 use crate::models::{Models, RATE};
 use crate::proto::{Message, Out};
-use crate::voices::{self, Print};
+use crate::voices::{self, Print, Voices};
 
 const PIECE: f32 = 0.4; // seconds: who said a stretch is worked out between pauses this short, where people take turns
 const AHEAD: f64 = 10.0; // seconds of the speakers heard after a stretch before it's split between voices,
 const WINDOW: f64 = 60.0; // and how much before it the segmentation model hears too
 const RECENT: f64 = 300.0; // seconds of the speakers kept for that: longer than a stretch can be, plus both of those
+const ECHO: f64 = 0.6; // share of a stretch's words also heard through the speakers at the same time, for it to be an echo
 const R: f64 = RATE as f64;
+
+/// Whose a line is: nobody's in particular (the microphone's is yours; the speakers', without the voice model,
+/// "theirs"), not known yet (the first from the speakers, not split between voices yet), or a part's voice.
+#[derive(Clone, Copy, PartialEq)]
+enum Whose {
+    Nobody,
+    Unknown,
+    Part(usize),
+}
+
+struct Line {
+    who: String,
+    start: f64,
+    end: f64,
+    text: String,
+    whose: Whose,
+}
+
+#[derive(Default)]
+struct State {
+    heard: Vec<Line>,
+    voices: Voices,
+    pending: Vec<f64>, // the starts of the speakers' stretches not split between voices yet
+    muted: HashMap<String, Vec<(f64, Option<f64>)>>, // who: from when to when (None: still)
+    previewing: HashMap<String, (f64, String)>, // who: what they're saying, since when, before it's transcribed whole
+}
+
+fn words(text: &str) -> std::collections::HashSet<String> {
+    text.to_lowercase().split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+impl State {
+    /// Whether what who said from start to end is left out: muted, or (me) an echo of them saying it (them:
+    /// what they said, and when).
+    fn left_out(&self, who: &str, start: f64, end: f64, text: &str, them: &[(f64, f64, &str)]) -> bool {
+        if self.muted.get(who).is_some_and(|spans| spans.iter().any(|(a, b)| *a < end && b.is_none_or(|b| b > start))) {
+            return true;
+        }
+        let said = words(text);
+        if who != "me" || said.is_empty() {
+            return false;
+        }
+        // what they said at the same moment, give or take a second (a stretch here can span several of theirs:
+        // the microphone and the speakers pause at different times)
+        let mut theirs = std::collections::HashSet::new();
+        for (s, e, text) in them {
+            if *s < end + 1.0 && *e > start - 1.0 {
+                theirs.extend(words(text));
+            }
+        }
+        said.intersection(&theirs).count() as f64 >= ECHO * said.len() as f64
+    }
+
+    fn them(&self) -> Vec<(f64, f64, &str)> {
+        self.heard.iter().filter(|line| line.who == "them").map(|line| (line.start, line.end, line.text.as_str())).collect()
+    }
+
+    fn name(&self, line: &Line) -> String {
+        match line.whose {
+            Whose::Unknown => "…".into(),
+            Whose::Part(part) => self.voices.label(part),
+            Whose::Nobody => if line.who == "me" { "Me" } else { "Them" }.into(),
+        }
+    }
+}
 
 type Words = Vec<(f64, String)>;
 
-/// A part of a stretch, as sent: when (seconds into the call), what was said, and for telling whose voice it
-/// is (if that's to be told): its voiceprint, whether it's a phone line, and whose it was told to be word by word.
+/// A part of a stretch: when (seconds into the call), what was said, and for telling whose voice it is (if
+/// that's to be told): its voiceprint, whether it's a phone line, and whose it was told to be word by word.
 struct Part {
     start: f64,
     end: f64,
@@ -52,20 +121,25 @@ struct Stretch {
 pub struct Call {
     id: u64,
     out: Out,
-    models: Arc<Models>,
+    models: Arc<dyn Fn() -> Arc<Models> + Send + Sync>, // (loaded when first needed)
+    began: Instant,
+    state: Mutex<State>,
     voices: bool,    // tell the speakers' voices apart (the voice model is there)
     segmenter: bool, // by where the segmentation model hears them change (it's there too)
     echo: Mutex<Echo>,
     recent: Mutex<Recent>,
     band: Mutex<(f64, f64)>, // the speakers' power above 4 kHz, and in all: is it a phone line?
-    known: Mutex<Vec<(usize, Print)>>, // the voices heard long enough to tell words apart by (Dictate says)
+    known: Mutex<Vec<(usize, Print)>>, // the voices heard long enough to tell words apart by
     settling: Mutex<Sender<Option<Stretch>>>,
     stopped: AtomicBool,
     settled: (Mutex<bool>, Condvar),
 }
 
 impl Call {
-    pub fn new(id: u64, models: Arc<Models>, voices: bool, segmenter: bool, out: Out) -> Arc<Self> {
+    pub fn new(
+        id: u64, models: Arc<dyn Fn() -> Arc<Models> + Send + Sync>, voices: bool, segmenter: bool,
+        remembered: Vec<(String, Print)>, out: Out,
+    ) -> Arc<Self> {
         let (settling, to_settle) = channel::<Option<Stretch>>();
         let call = Arc::new(Self {
             id,
@@ -77,6 +151,8 @@ impl Call {
             recent: Mutex::new(Recent::new(RECENT)),
             band: Mutex::new((0.0, 0.0)),
             known: Mutex::default(),
+            began: Instant::now(),
+            state: Mutex::new(State { voices: Voices::new(remembered), ..Default::default() }),
             settling: Mutex::new(settling),
             stopped: AtomicBool::new(false),
             settled: (Mutex::new(false), Condvar::new()),
@@ -90,7 +166,7 @@ impl Call {
                     std::thread::sleep(Duration::from_millis(200));
                 }
                 let parts = ours.split(&stretch);
-                ours.send("settled", "them", stretch.start, false, parts);
+                ours.add("them", parts, false, Some(stretch.start));
             }
             *ours.settled.0.lock().unwrap() = true;
             ours.settled.1.notify_all();
@@ -104,8 +180,117 @@ impl Call {
         self.recent.lock().unwrap().add(chunk);
     }
 
-    pub fn know(&self, known: Vec<(usize, Print)>) {
-        *self.known.lock().unwrap() = known;
+    fn now(&self) -> f64 {
+        self.began.elapsed().as_secs_f64()
+    }
+
+    /// Parts of a stretch heard: added to the transcript (pending: whole, to be split between voices later; in
+    /// place of: the stretch from the speakers that started then, now split).
+    fn add(&self, who: &str, parts: Vec<Part>, pending: bool, in_place_of: Option<f64>) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(start) = in_place_of {
+            state.heard.retain(|line| !(line.who == "them" && line.start == start));
+            state.pending.retain(|at| *at != start);
+        }
+        let mut added = false;
+        for part in parts {
+            let whose = if pending {
+                // until it's settled: the voice heard last, as most stretches carry on from it
+                state.pending.push(part.start);
+                state.voices.of.len().checked_sub(1).map_or(Whose::Unknown, Whose::Part)
+            } else if let Some((print, narrow, likely)) = part.voice {
+                Whose::Part(state.voices.voice(print, part.end - part.start, narrow, likely))
+            } else {
+                Whose::Nobody
+            };
+            state.heard.push(Line { who: who.into(), start: part.start, end: part.end, text: part.text, whose });
+            let line = state.heard.last().unwrap();
+            added |= !state.left_out(who, line.start, line.end, &line.text, &state.them());
+        }
+        if self.voices {
+            *self.known.lock().unwrap() = state.voices.told_apart(voices::KNOWN); // (to tell words apart by, from now)
+        }
+        state.previewing.remove(who); // now transcribed whole
+        self.changed(&state, added);
+    }
+
+    /// Tell Dictate the transcript as it is now. added: something kept was added to it just now.
+    fn changed(&self, state: &State, added: bool) {
+        let (them, now) = (state.them(), self.now());
+        let mut kept: Vec<&Line> =
+            state.heard.iter().filter(|line| !state.left_out(&line.who, line.start, line.end, &line.text, &them)).collect();
+        kept.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let lines: Vec<Value> = kept
+            .iter()
+            .map(|line| {
+                let pending = line.who == "them" && state.pending.contains(&line.start);
+                json!([line.who, line.start, line.end, line.text, state.name(line), pending])
+            })
+            .collect();
+        // What's being said, not yet transcribed whole (not when it would be left out: muted, or an echo).
+        let mut saying: Vec<(&String, &(f64, String))> = state.previewing.iter().collect();
+        saying.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        let theirs: Vec<(f64, f64, &str)> = state.previewing.get("them").map(|(start, text)| (*start, now, text.as_str())).into_iter().collect();
+        let previews: Vec<Value> = saying
+            .into_iter()
+            .filter(|(who, (start, text))| !state.left_out(who, *start, now, text, &theirs))
+            .map(|(who, (start, text))| {
+                // (whose voice it is comes once it's whole)
+                let name = if who == "them" && self.voices { "…" } else if who == "me" { "Me" } else { "Them" };
+                json!([start, name, text])
+            })
+            .collect();
+        let head = json!({"event": "transcript", "call": self.id, "lines": lines, "previews": previews, "added": added});
+        let _ = self.out.send(Message { head, block: Vec::new() });
+    }
+
+    /// A stretch, whole, with nothing to work out (Dictate's tests say what's heard this way): print, its
+    /// voiceprint, if whose voice it is should be told.
+    pub fn say(&self, who: &str, start: f64, end: f64, text: &str, print: Option<Print>) {
+        let voice = print.filter(|_| who == "them" && self.voices).map(|print| (print, false, None));
+        self.add(who, vec![Part { start, end, text: text.into(), voice }], false, None);
+    }
+
+    /// What who is saying so far (None: nothing, after all: it was the speakers, not you).
+    pub fn previewing(&self, who: &str, start: f64, text: Option<String>) {
+        if self.stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        match text {
+            Some(text) => drop(state.previewing.insert(who.into(), (start, text))),
+            None => drop(state.previewing.remove(who)),
+        }
+        self.changed(&state, false);
+    }
+
+    /// Leave out what who says from now (on), or keep it again.
+    pub fn mute(&self, who: &str, on: bool) {
+        let (mut state, now) = (self.state.lock().unwrap(), self.now());
+        let spans = state.muted.entry(who.into()).or_default();
+        match spans.last_mut() {
+            Some((_, until @ None)) if !on => *until = Some(now),
+            Some((_, None)) => {}
+            _ if on => spans.push((now, None)),
+            _ => {}
+        }
+        self.changed(&state, false);
+    }
+
+    /// Name the voice shown as label (naming two voices the same makes them one): its sound, to remember it by,
+    /// or None if no voice is shown as that.
+    pub fn rename(&self, label: &str, name: &str) -> Option<Print> {
+        let mut state = self.state.lock().unwrap();
+        let voice = state.voices.find(label)?;
+        let voice = state.voices.rename(voice, name);
+        let sound = state.voices.centres().into_iter().find(|(v, _)| *v == voice).map(|(_, sound)| sound);
+        self.changed(&state, false);
+        sound
+    }
+
+    /// Every voice in the transcript: what it's called, and its sound.
+    pub fn voiceprints(&self) -> Vec<(String, Print)> {
+        self.state.lock().unwrap().voices.labelled()
     }
 
     /// From an ear (on its thread): a stretch transcribed, or what's being said so far.
@@ -113,14 +298,12 @@ impl Call {
         match heard {
             Heard::Preview { start, text, at, tail } => {
                 let echoed = who == "me" && self.echo.lock().unwrap().echo(at, &tail);
-                let text = if echoed { Value::Null } else { json!(text) }; // (the speakers, not you)
-                let head = json!({"event": "preview", "call": self.id, "who": who, "start": start, "text": text});
-                let _ = self.out.send(Message { head, block: Vec::new() });
+                self.previewing(who, start, (!echoed).then_some(text)); // (echoed: the speakers, not you)
             }
             Heard::Text { start, end, text, words, samples } => {
                 let words: Words = words.into_iter().map(|(at, word)| (at as f64, word)).collect();
                 if who == "me" {
-                    let parts = parts_of(&self.models, &samples, &words, None, &|s| self.print(s));
+                    let parts = parts_of(&(self.models)(), &samples, &words, None, &|s| self.print(s));
                     let said = said_in(&parts, &words, &text);
                     let mut kept = Vec::new();
                     for ((a, b), text) in parts.into_iter().zip(said) {
@@ -128,10 +311,10 @@ impl Call {
                             kept.push(Part { start: start + a, end: start + b, text, voice: None });
                         }
                     }
-                    return self.send("heard", who, start, false, kept);
+                    return self.add(who, kept, false, None);
                 }
                 if !self.voices {
-                    return self.send("heard", who, start, false, vec![Part { start, end, text, voice: None }]);
+                    return self.add(who, vec![Part { start, end, text, voice: None }], false, None);
                 }
                 let narrow = {
                     let (high, total) = band(&samples);
@@ -141,24 +324,24 @@ impl Call {
                 };
                 if self.segmenter {
                     // whose it is, provisionally: split once more is heard
-                    self.send("heard", who, start, true, vec![Part { start, end, text: text.clone(), voice: None }]);
+                    self.add(who, vec![Part { start, end, text: text.clone(), voice: None }], true, None);
                     let _ = self.settling.lock().unwrap().send(Some(Stretch { start, end, text, samples, words, narrow }));
                     return;
                 }
                 let known = self.known.lock().unwrap().clone();
-                let found = voiced_parts(&self.models, &samples, &words, narrow, &known, &|s| self.print(s));
+                let found = voiced_parts(&(self.models)(), &samples, &words, narrow, &known, &|s| self.print(s));
                 let places: Vec<(f64, f64)> = found.iter().map(|(a, b, _, _)| (*a, *b)).collect();
                 let said = said_in(&places, &words, &text);
                 let parts = found.into_iter().zip(said).filter(|(_, text)| !text.is_empty()).map(|((a, b, print, whose), text)| {
                     Part { start: start + a, end: start + b, text, voice: Some((print, narrow, whose)) }
                 });
-                self.send("heard", who, start, false, parts.collect());
+                self.add(who, parts.collect(), false, None);
             }
         }
     }
 
     fn print(&self, samples: &[f32]) -> Print {
-        self.models.voiceprint(samples).iter().map(|x| *x as f64).collect()
+        (self.models)().voiceprint(samples).iter().map(|x| *x as f64).collect()
     }
 
     /// The parts of a stretch said by one voice each: cut where the segmentation model, hearing from up to
@@ -169,7 +352,7 @@ impl Call {
         let length = stretch.samples.len() as f64 / R;
         let mut edges = vec![0.0];
         if !window.is_empty() {
-            let cuts = self.models.changes(&window).into_iter().map(|c| c as f64 + at - stretch.start);
+            let cuts = (self.models)().changes(&window).into_iter().map(|c| c as f64 + at - stretch.start);
             edges.extend(cuts.filter(|c| 0.3 < *c && *c < length - 0.3));
         }
         edges.push(length);
@@ -187,25 +370,6 @@ impl Call {
             }
         }
         found
-    }
-
-    fn send(&self, event: &str, who: &str, stretch: f64, pending: bool, parts: Vec<Part>) {
-        let mut block = Vec::new();
-        let parts: Vec<Value> = parts
-            .into_iter()
-            .map(|part| {
-                let told = part.voice.as_ref().map(|(print, narrow, whose)| {
-                    block.extend(print.iter().flat_map(|x| (*x as f32).to_le_bytes()));
-                    (*narrow, *whose)
-                });
-                json!({
-                    "start": part.start, "end": part.end, "text": part.text, "voice": told.is_some(),
-                    "narrow": told.is_some_and(|t| t.0), "likely": told.and_then(|t| t.1),
-                })
-            })
-            .collect();
-        let head = json!({"event": event, "call": self.id, "who": who, "stretch": stretch, "pending": pending, "parts": parts});
-        let _ = self.out.send(Message { head, block });
     }
 
     /// The call has ended (its ears have finished): split what's still to be split now, and wait until it's

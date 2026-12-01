@@ -98,23 +98,6 @@ class Recorder:
         event("recording_stopped")
 
 
-class Call:
-    """stt.Call's stand-in: nothing's worked out (the stand-in Live gives whole stretches: Session.hear)."""
-    id = None
-
-    def __init__(self, heard, voices=True, segmenter=True):
-        pass
-
-    def know(self, known):
-        pass
-
-    def played(self, chunk):
-        pass
-
-    def end(self):
-        pass
-
-
 class Live:
     def __init__(self, path=None, on_text=None, on_preview=None, pause=None, call=None, who=None):
         self.path, self.on_text, self.on_preview, self.t0 = path, on_text, on_preview, time.monotonic()
@@ -171,7 +154,7 @@ def notify(title, body, actions=(), on_action=lambda key: None, image=None):
 osio.Hotkey, osio.Recorder, osio.Paster, osio.Player, osio.notify = Hotkey, Recorder, Paster, Player, notify
 osio.microphones = lambda: list(microphones)
 if not REAL_SPEECH and not REAL_SPEAKERS:
-    stt.Live, stt.Whole, stt.load, stt.Call = Live, Live, lambda: None, Call
+    stt.Live, stt.Whole, stt.load = Live, Live, lambda: None
     stt.transcribe = lambda path: heard.get(str(path)) or ""
 llm.SERVER = Path(os.environ["DICTATE_TEST_LLAMA"])
 llm.CONTEXT = int(os.environ.get("DICTATE_TEST_CONTEXT", llm.CONTEXT))  # (the fake model's too: its command line)

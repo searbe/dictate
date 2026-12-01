@@ -11,7 +11,9 @@ nalgebra = "0.33"
 ogg = "0.9"
 opus = "0.4"
 rustfft = "6"
-serde_json = "1"
+# float_roundtrip: numbers read exactly as Dictate wrote them (without it, the last bit can differ: a stretch of
+# exactly 2 s came out a hair under, and was taken for too short to be a new voice, 3 times in 10)
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sherpa-onnx = "2.0.3"
 
 [profile.release]
