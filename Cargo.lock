@@ -501,6 +501,7 @@ dependencies = [
  "opus",
  "rustfft",
  "serde_json",
+ "sha1",
  "sherpa-onnx",
  "unicode-normalization",
  "ureq",
