@@ -28,24 +28,7 @@
 //!   `voiceprints` (answered with `voices`: [label, sound]), `say` and `previewing` (a stretch, or what's being
 //!   said, given whole: Dictate's tests), `played` with 16-bit samples (the speakers', when nothing records
 //!   them), and `end_call`, once its ears have finished (answered once everything heard is in the transcript).
-/// A line in the log (our error output, which is Dictate's: the journal), written whole: in pieces, as
-/// eprintln! writes it, it lands in the middle of a line Dictate is writing.
-#[macro_export]
-macro_rules! log {
-    ($($part:tt)*) => {{
-        use std::io::Write;
-        let _ = std::io::stderr().write_all((format!($($part)*) + "\n").as_bytes());
-    }};
-}
-
-mod call;
-mod echo;
-mod live;
-mod llm;
-mod models;
-mod proto;
-mod record;
-mod voices;
+use dictate_core::{call, echo, live, llm, log, models, proto, record, voices};
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -84,7 +67,7 @@ fn main() {
             .get_or_init(|| match Models::load(&folder) {
                 Ok(models) => Arc::new(models),
                 Err(why) => {
-                    crate::log!("dictate-core: {why}");
+                    log!("dictate-core: {why}");
                     std::process::exit(1);
                 }
             })
@@ -339,7 +322,7 @@ fn main() {
                 None => answer(json!({}), Vec::new()),
             },
             other => {
-                crate::log!("dictate-core: unknown request {other:?}");
+                log!("dictate-core: unknown request {other:?}");
                 if !head["id"].is_null() {
                     answer(json!({"unknown": other}), Vec::new()); // (so whoever asked isn't left waiting)
                 }

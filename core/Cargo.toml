@@ -5,6 +5,14 @@ edition = "2024"
 description = "Dictate's speech-to-text and voice models, as one program."
 license = "MIT"
 
+[lib]
+name = "dictate_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dictate-core"
+path = "src/main.rs"
+
 [dependencies]
 libc = "0.2"
 nalgebra = "0.33"

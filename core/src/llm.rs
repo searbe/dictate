@@ -20,6 +20,57 @@ const DISCRETE: u64 = 8 << 30; // bytes of VRAM: more than this is the discrete 
 const OVERHEAD: u64 = 64; // tokens the chat template adds around a prompt
 const LOAD_TIMEOUT: Duration = Duration::from_secs(60); // to wait for the model to load
 
+/// Something that answers as the language model does: the real one (Asked), or a test's stand-in. What the
+/// rest of the engine asks through (refine.rs, topics.rs, summary.rs), so it can be tested without a model.
+pub trait Model: Send + Sync {
+    /// The model's answer to user under system: as JSON matching schema, if given. hold: the caller is a
+    /// dictation, which releases the server once it's pasted.
+    fn chat(&self, system: &str, user: &str, max_tokens: u64, temperature: f64, schema: Option<&Value>, timeout: Duration, hold: bool) -> Result<String, Wrong>;
+
+    /// Whether a prompt leaves room in the context for an answer of max_tokens.
+    fn fits(&self, system: &str, user: &str, max_tokens: u64) -> Result<bool, Wrong>;
+
+    /// "gpu" or "cpu": where the loaded model runs (the larger one on the GPU), or None if none is loaded.
+    fn mode(&self) -> Option<String>;
+
+    /// The answer as JSON matching schema (the topics of a call).
+    fn ask(&self, system: &str, user: &str, schema: &Value, max_tokens: u64) -> Result<String, Wrong> {
+        self.chat(system, user, max_tokens, 0.0, Some(schema), Duration::from_secs(120), false)
+    }
+
+    /// The answer as text (the live summary of a call).
+    fn write(&self, system: &str, user: &str, max_tokens: u64) -> Result<String, Wrong> {
+        self.chat(system, user, max_tokens, 0.2, None, Duration::from_secs(180), false)
+    }
+}
+
+/// The real model: the server, with where its things are; loaded on the GPU if the card's free when it's
+/// first needed, else on the CPU.
+pub struct Asked {
+    pub server: Arc<Server>,
+    pub setup: Setup,
+}
+
+impl Asked {
+    fn where_to(&self) -> &'static str {
+        if gpu_ok(&self.setup) { "gpu" } else { "cpu" }
+    }
+}
+
+impl Model for Asked {
+    fn chat(&self, system: &str, user: &str, max_tokens: u64, temperature: f64, schema: Option<&Value>, timeout: Duration, hold: bool) -> Result<String, Wrong> {
+        self.server.chat(&self.setup, self.where_to(), system, user, max_tokens, temperature, schema, timeout, hold)
+    }
+
+    fn fits(&self, system: &str, user: &str, max_tokens: u64) -> Result<bool, Wrong> {
+        self.server.fits(&self.setup, self.where_to(), system, user, max_tokens)
+    }
+
+    fn mode(&self) -> Option<String> {
+        self.server.mode()
+    }
+}
+
 /// Where things are, and how long things last (Dictate says, with each request).
 #[derive(Clone, Default, PartialEq)]
 pub struct Setup {
@@ -95,6 +146,7 @@ pub struct Server {
 
 /// What went wrong asking: the server can't be reached or said no, or its answer was cut off (at max_tokens, or
 /// the end of the context: it isn't whole, and half an answer is never taken for a whole one).
+#[derive(Debug)]
 pub enum Wrong {
     Server(String),
     Cut(String),
