@@ -2,6 +2,8 @@
 //! program built here runs here and can place its windows (tests/test_running_dictate.py), and the design
 //! system every surface will be built from, shown by `--gallery out.png` (`--light` for the light scheme;
 //! tests/test_gtk4_design.py). The Python app is still the one that's used.
+#[allow(dead_code)] // (until the app is here to show it)
+mod capsule;
 mod design;
 mod gallery;
 mod harness;
