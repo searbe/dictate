@@ -115,7 +115,7 @@ impl ksni::Tray for Icon {
 }
 
 pub struct Tray {
-    handle: ksni::blocking::Handle<Icon>,
+    showing: std::sync::mpsc::Sender<Shown>,
 }
 
 impl Tray {
@@ -124,7 +124,20 @@ impl Tray {
     pub fn start(chosen: impl Fn(Vec<String>) + Send + 'static, opening: impl Fn() + Send + 'static) -> Option<Self> {
         let icon = Icon { shown: Shown::default(), chosen: Box::new(chosen), opening: Box::new(opening) };
         match icon.assume_sni_available(true).spawn() {
-            Ok(handle) => Some(Self { handle }),
+            Ok(handle) => {
+                // What to show is handed over on a thread of its own: telling ksni waits for it (and it for the
+                // tray's host, over D-Bus: seconds, when there's none), and the app mustn't.
+                let (showing, shown) = std::sync::mpsc::channel::<Shown>();
+                std::thread::spawn(move || {
+                    while let Ok(mut latest) = shown.recv() {
+                        while let Ok(newer) = shown.try_recv() {
+                            latest = newer; // (several since: only the last matters)
+                        }
+                        handle.update(|icon| icon.shown = latest);
+                    }
+                });
+                Some(Self { showing })
+            }
             Err(err) => {
                 dictate_core::log!("tray: no tray icon: {err}");
                 None
@@ -134,7 +147,7 @@ impl Tray {
 
     /// Show this from now on.
     pub fn update(&self, shown: Shown) {
-        self.handle.update(|icon| icon.shown = shown);
+        let _ = self.showing.send(shown);
     }
 }
 

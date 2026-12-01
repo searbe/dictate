@@ -131,7 +131,9 @@ class Dictate:
         deadline = time.monotonic() + timeout
         while not self._open(title):
             if time.monotonic() > deadline:
-                raise AssertionError(f"window {title!r} never opened; open: {self.send('windows')['titles']}")
+                why = "\n".join(line for line in self.logs[-40:] if "Gtk-" not in line and "atspi" not in line and line.strip())
+                raise AssertionError(f"window {title!r} never opened; open: {self.send('windows')['titles']}\n"
+                                     f"events: {self.events[-12:]}\nlog:\n{why}")
             time.sleep(0.1)
 
     def _open(self, title):

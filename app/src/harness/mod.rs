@@ -472,7 +472,28 @@ pub fn run(gtk: &gtk::Application) {
         }
         app::on_main(|app| app.quit("the test closed stdin"));
     });
-    glib::idle_add_local_once(|| event("ready", json!({"pid": std::process::id()})));
+    // Ready once the capsule has been drawn a few times: GTK 4 sets up its renderer with the first frames (a
+    // second or so without a graphics card, as in the tests' desktop), and a key pressed meanwhile is let go
+    // late: not the tap it was.
+    let said = Rc::new(RefCell::new(false));
+    let ready = move |said: &Rc<RefCell<bool>>| {
+        if !said.replace(true) {
+            event("ready", json!({"pid": std::process::id()}));
+        }
+    };
+    let (drawn, frames, at_last) = (said.clone(), RefCell::new(0), ready.clone());
+    TEST.with(|slot| {
+        let Some(test) = slot.borrow().clone() else { return };
+        test.app.capsule.win.add_tick_callback(move |_, _| {
+            *frames.borrow_mut() += 1;
+            if *frames.borrow() < 5 {
+                return glib::ControlFlow::Continue;
+            }
+            ready(&drawn);
+            glib::ControlFlow::Break
+        });
+    });
+    glib::timeout_add_local_once(Duration::from_secs(5), move || at_last(&said)); // (if it's never drawn: hidden, say)
 }
 
 thread_local! {
@@ -497,12 +518,20 @@ impl Test {
             done["id"] = id.clone();
             event("done", done);
         };
-        match self.command(&name, &command, Box::new(reply.clone())) {
+        let began = Instant::now();
+        let answer = self.command(&name, &command, Box::new(reply.clone()));
+        if began.elapsed() > Duration::from_millis(100) {
+            // (a command that holds the app up holds up the next one too: a gesture's taps come too far apart)
+            dictate_core::log!("harness: {name} took {} ms", began.elapsed().as_millis());
+        }
+        match answer {
             // (a choice from the menu may be Quit: answered before the app's gone)
             Answer::Now(result) if name == "menu" => reply(result),
             Answer::Now(result) => {
-                // (after what it set going has had a moment: a window it opens is there for the next command)
-                glib::idle_add_local_once(move || reply(result));
+                // (after what it set going has had a moment: a window it opens is there for the next command. Not
+                // "when idle": while the capsule is drawn every frame, on a slow screen, it never is, and the answer
+                // came seconds late: a gesture's taps then came too far apart)
+                glib::timeout_add_local_once(Duration::from_millis(1), move || reply(result));
             }
             Answer::Later => {}
         }
