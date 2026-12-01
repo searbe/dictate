@@ -1,0 +1,244 @@
+//! The Dictate window: one home for everything but the capsule and a moment's HUD (docs/design/DESIGN.md). A
+//! sidebar of pages (Dictations, Transcripts, Refinements, Voices, Settings); the window's title is the page
+//! shown. Pages are built when first shown, and told each time they're shown again (so Dictations shows the
+//! latest).
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::glib;
+
+use crate::app::App;
+use crate::design as d;
+use crate::pages;
+
+pub const PAGES: [(&str, &str, &str); 5] = [
+    ("dictations", "Dictations", "history"),
+    ("transcripts", "Transcripts", "transcript"),
+    ("refinements", "Refinements", "refinements"),
+    ("voices", "Voices", "voices"),
+    ("settings", "Settings", "settings"),
+];
+const COMPACT: i32 = 1120; // px: a window narrower than this has the sidebar's icons only (so Transcripts fits in ~960)
+
+/// What a page is told when it's shown.
+#[derive(Clone, Default)]
+pub struct Args {
+    /// Transcripts: show the transcript being recorded.
+    pub recording: bool,
+    /// Refinements: start a new one.
+    pub new: bool,
+}
+
+/// A page of the Dictate window. The app tells it what changes; it only needs the ones it shows.
+pub trait Page {
+    fn widget(&self) -> gtk::Widget;
+    /// It's shown (again).
+    fn shown(&self, _args: &Args) {}
+    /// Whether it has changes that aren't saved.
+    fn dirty(&self) -> bool {
+        false
+    }
+    /// Before it's left with unsaved changes: ask whether to save them, then then(whether to go on: false to
+    /// stay). (A question in GTK 4 is answered later, not while this waits.)
+    fn leave(&self, then: Box<dyn FnOnce(bool)>) {
+        then(true);
+    }
+    /// What it lists changed (a dictation was kept; a transcript changed, was added or went; the microphones).
+    fn changed(&self) {}
+    /// Recordings may just have gone (their setting changed): no Play for them.
+    fn recordings_changed(&self) {}
+    /// A final pass started waiting for the graphics card, or stopped waiting.
+    fn waiting_changed(&self) {}
+    /// What's being played back changed.
+    fn playback_changed(&self) {}
+}
+
+pub struct Hub {
+    pub app: Rc<App>,
+    pub win: gtk::Window,
+    side: gtk::Box,
+    nav: gtk::ListBox,
+    stack: gtk::Stack,
+    wide_only: Vec<gtk::Widget>, // hidden while compact
+    pages: RefCell<HashMap<String, Rc<dyn Page>>>,
+    page: RefCell<String>,
+    compact: Cell<bool>,
+    closed: Cell<bool>,
+}
+
+impl Hub {
+    pub fn new(app: &Rc<App>) -> Rc<Hub> {
+        let win = d::classes(gtk::Window::builder().title("Dictate").default_width(1120).default_height(680).build(), &["dictate"]);
+        win.set_application(Some(&app.gtk));
+        let bar = gtk::HeaderBar::new();
+        bar.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0))); // the page says what it is; the bar only holds the window's buttons
+        win.set_titlebar(Some(&bar));
+
+        let side = d::classes(gtk::Box::new(gtk::Orientation::Vertical, 0), &["sidebar"]);
+        side.set_size_request(200, -1);
+        side.set_hexpand(false);
+        let mut wide_only: Vec<gtk::Widget> = Vec::new();
+        let name = d::classes(gtk::Label::builder().label("Dictate").xalign(0.0).build(), &["app-name"]);
+        side.append(&name);
+        wide_only.push(name.upcast());
+        let nav = d::classes(gtk::ListBox::new(), &["nav"]);
+        let voices = dictate_core::paths::models().join("titanet_small.onnx").exists();
+        for (key, title, icon) in PAGES {
+            if key == "voices" && !voices {
+                continue;
+            }
+            let row = gtk::ListBoxRow::new();
+            row.set_widget_name(key);
+            let inside = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            inside.append(&d::Icon::new(icon, 16));
+            let label = gtk::Label::builder().label(title).xalign(0.0).hexpand(true).build();
+            inside.append(&label);
+            row.set_child(Some(&inside));
+            row.set_tooltip_text(Some(title));
+            wide_only.push(label.upcast());
+            nav.append(&row);
+        }
+        side.append(&nav);
+        let hint = d::text_with("Hold Ctrl+Win to dictate", "caption", d::Text { wrap: true, ..Default::default() });
+        hint.set_margin_start(16);
+        hint.set_margin_end(16);
+        hint.set_margin_top(16);
+        hint.set_margin_bottom(16);
+        hint.set_vexpand(true);
+        hint.set_valign(gtk::Align::End);
+        side.append(&hint);
+        wide_only.push(hint.upcast());
+
+        // pages switch at once: a frequent action, not worth animating (and each has its own narrowest:
+        // Transcripts needs more room than Settings)
+        let stack = gtk::Stack::builder().hhomogeneous(false).hexpand(true).build();
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.append(&side);
+        body.append(&stack);
+        win.set_child(Some(&body));
+
+        let hub = Rc::new(Hub {
+            app: app.clone(),
+            win,
+            side,
+            nav,
+            stack,
+            wide_only,
+            pages: RefCell::new(HashMap::new()),
+            page: RefCell::new(String::new()),
+            compact: Cell::new(false),
+            closed: Cell::new(false),
+        });
+        let chosen = Rc::downgrade(&hub);
+        hub.nav.connect_row_selected(move |_, row| {
+            let (Some(hub), Some(row)) = (chosen.upgrade(), row) else { return };
+            let key = row.widget_name().to_string();
+            if *hub.page.borrow() != key {
+                hub.show(&key, true, Args::default());
+            }
+        });
+        let closing = Rc::downgrade(&hub);
+        hub.win.connect_close_request(move |_| {
+            let Some(hub) = closing.upgrade() else { return glib::Propagation::Proceed };
+            if !hub.may_close() {
+                return glib::Propagation::Stop; // (stays open, until its unsaved changes are saved or let go)
+            }
+            hub.closed.set(true);
+            hub.app.playback.stop();
+            hub.app.hub_closed();
+            glib::Propagation::Proceed
+        });
+        let fitted = Rc::downgrade(&hub);
+        hub.win.connect_default_width_notify(move |win| {
+            if let Some(hub) = fitted.upgrade() {
+                hub.fit(win.default_width());
+            }
+        });
+        hub
+    }
+
+    pub fn closed(&self) -> bool {
+        self.closed.get()
+    }
+
+    pub fn page(&self, key: &str) -> Option<Rc<dyn Page>> {
+        self.pages.borrow().get(key).cloned()
+    }
+
+    /// Before the window closes: a page with unsaved changes is shown, and asks whether to save them. False
+    /// while it's asking: the window is closed again once it's answered (unless the answer is to stay).
+    fn may_close(self: &Rc<Self>) -> bool {
+        let pages: Vec<(String, Rc<dyn Page>)> = self.pages.borrow().iter().map(|(key, page)| (key.clone(), page.clone())).collect();
+        let Some((key, page)) = pages.into_iter().find(|(_, page)| page.dirty()) else { return true };
+        self.show(&key, true, Args::default());
+        let hub = Rc::downgrade(self);
+        page.leave(Box::new(move |go_on| {
+            if let Some(hub) = hub.upgrade().filter(|_| go_on) {
+                hub.win.close(); // (asks the next page with unsaved changes, if there's another)
+            }
+        }));
+        false
+    }
+
+    /// Collapse the sidebar to its icons in a narrow window, and back in a wide one.
+    fn fit(&self, width: i32) {
+        let compact = width < COMPACT;
+        if self.compact.replace(compact) != compact {
+            for widget in &self.wide_only {
+                widget.set_visible(!compact);
+            }
+            self.side.set_size_request(if compact { 56 } else { 200 }, -1);
+            d::set_on(&self.win, false);
+            if compact {
+                self.win.add_css_class("compact");
+            } else {
+                self.win.remove_css_class("compact");
+            }
+        }
+    }
+
+    /// Show page key (building it the first time), passing args to it; bring the window forward (unless not
+    /// focus: e.g. started from the keyboard mid-conversation).
+    pub fn show(self: &Rc<Self>, key: &str, focus: bool, args: Args) {
+        let built = self.pages.borrow().get(key).cloned();
+        let page = match built {
+            Some(page) => page,
+            None => {
+                let page = pages::build(key, &self.app, self);
+                self.stack.add_named(&page.widget(), Some(key));
+                self.pages.borrow_mut().insert(key.into(), page.clone());
+                page
+            }
+        };
+        *self.page.borrow_mut() = key.into();
+        self.stack.set_visible_child_name(key);
+        if let Some((_, title, _)) = PAGES.iter().find(|(k, _, _)| *k == key) {
+            self.win.set_title(Some(title));
+        }
+        let mut row = self.nav.first_child();
+        while let Some(widget) = row {
+            row = widget.next_sibling();
+            if let Some(nav_row) = widget.downcast_ref::<gtk::ListBoxRow>().filter(|r| r.widget_name() == key) {
+                if self.nav.selected_row().as_ref() != Some(nav_row) {
+                    self.nav.select_row(Some(nav_row));
+                }
+            }
+        }
+        page.shown(&args);
+        if !self.win.is_visible() {
+            self.win.set_focus_visible(false);
+            if focus {
+                self.win.present();
+            } else {
+                // (shown without taking the keyboard: you're mid-conversation, in another window)
+                gtk::prelude::WidgetExt::realize(&self.win);
+                crate::xwin::no_focus(&self.win);
+                self.win.set_visible(true);
+            }
+        } else if focus {
+            self.win.present();
+        }
+    }
+}

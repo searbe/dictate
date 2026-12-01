@@ -42,3 +42,32 @@ SteamOS has no C compiler, so cargo runs in a container:
 The first build in a fresh checkout takes a few minutes. Tests that need the speech models find them through
 `dictate_core::paths::models()`; set `DICTATE_ROOT` to a checkout that has `models/`, or skip the test when
 the folder is missing.
+
+## Rules for the app's windows (app/)
+
+Read `app/src/app.rs` (the app: its state and what it can be asked), `app/src/hub.rs` (the Dictate window and
+the `Page` trait), `app/src/design.rs` and `app/src/design/*.rs` (every widget is made with these helpers),
+`docs/design/DESIGN.md` and `docs/design/gallery-dark.png` (what the helpers look like) first.
+
+1. **GTK thread only.** Everything in `app/` runs on the GTK thread. What the engine tells from another thread
+   comes through `app::on_main(|app| ...)`. Inside a callback with no `Rc<App>` to hand, `app::current()`.
+2. **No blocking dialogs.** GTK 4 has none. A question takes a `then` closure and calls it once with the answer
+   (see the questions at the end of `app/src/huds.rs`).
+3. **Use the design helpers and the stylesheet's classes** (`app/src/style.css`); add a class there when a page
+   needs one, with the tokens, never a raw colour or size.
+4. **The behaviour tests find things as a user does**, so keep what they look for:
+   - a window by its title; a question or notice that waits for an answer has the CSS class `dialog`;
+   - a button by its label or tooltip; a switch by the title of its `design::setting_row`;
+   - an input by its placeholder, or by the label of its `design::field`; the big text box is the window's
+     first `gtk::TextView`;
+   - a list is a `gtk::ListBox`; a dropdown is `design::combo`; a checkbox is a `gtk::CheckButton`.
+5. **Port the page whole**, including the lessons in the Python's comments; where GTK 4 does a thing
+   differently (event controllers instead of event signals, `append` and `set_child`, no `show_all`), do it
+   the GTK 4 way and keep the behaviour.
+6. **Look at it.** `target/release/dictate --shot <page> <out.png>` (see `shoot` in `app/src/main.rs`) starts
+   the app on the data folder in `$DICTATE_DATA` and saves a picture of the Dictate window on that page. Run
+   it only inside the tests' isolated desktop: write a pytest test (marked `needs_session`, in a new
+   `tests/test_gtk4_<name>.py`) that fills a temporary data folder as the Python app would have left it, runs
+   the shot and checks the PNG, run it with `.venv/bin/python scripts/test.py <file>`, then open the PNG and
+   compare it with the GTK 3 app's screenshots in `docs/` and with DESIGN.md. Never start the app on the
+   user's own desktop.

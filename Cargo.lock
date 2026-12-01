@@ -482,11 +482,14 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 name = "dictate"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dictate-core",
  "gdk4-x11",
  "gtk4",
  "ksni",
+ "libc",
  "pangocairo",
+ "serde_json",
  "x11",
 ]
 

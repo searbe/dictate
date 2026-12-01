@@ -1,34 +1,56 @@
-//! Dictate, the app, in GTK 4. So far: a window that's put somewhere and says where it is, to prove a GTK 4
-//! program built here runs here and can place its windows (tests/test_running_dictate.py), and the design
-//! system every surface will be built from, shown by `--gallery out.png` (`--light` for the light scheme;
-//! tests/test_gtk4_design.py). The Python app is still the one that's used.
-#[allow(dead_code)] // (until the app is here to show it)
+//! Dictate, the app, in GTK 4: its capsule, tray icon and window (app.rs), on the engine (dictate_core).
+//!
+//! Also: `--gallery out.png` shows the design system every surface is built from (`--light` for the light
+//! scheme; tests/test_gtk4_design.py), and `--once` puts a window somewhere and says where it is, to prove a
+//! GTK 4 program built here runs here and can place its windows (tests/test_running_dictate.py).
+#![allow(dropping_copy_types)] // (drop(option.map(...)): run it if it's there, and nothing to keep)
+#![allow(dead_code)] // (while the app's pages are still being moved over: some of it isn't called yet)
+mod app;
 mod capsule;
 mod design;
 mod gallery;
 mod harness;
-#[allow(dead_code)] // (until the capsule and the tray are here to show it)
+mod hub;
+mod huds;
 mod menu;
-#[allow(dead_code)] // (until the app is here to use them)
+mod pages;
 mod ports;
-#[allow(dead_code)] // (until the app is here to start it)
+mod share_window;
 mod tray;
 mod xwin;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use dictate_core::{hotkey, paths, refinements};
 use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, Label, gio, glib};
+
+const LOCK_PORT: u16 = 47613; // held by the running Dictate (only_instance)
+
+/// Claim a fixed local port: only one process can hold it, and the OS frees it even after a crash. Two copies
+/// would both hear the hotkey and paste everything twice.
+fn only_instance() -> std::net::TcpListener {
+    std::net::TcpListener::bind(("127.0.0.1", LOCK_PORT)).unwrap_or_else(|_| {
+        eprintln!("Dictate is already running.");
+        std::process::exit(1);
+    })
+}
 
 fn main() -> glib::ExitCode {
     // KDE Wayland: under XWayland a window can be positioned and kept on top (the capsule needs both).
     unsafe { std::env::set_var("GDK_BACKEND", "x11") };
     let args: Vec<String> = std::env::args().collect();
     let light = args.iter().any(|arg| arg == "--light");
+    let once = args.iter().any(|arg| arg == "--once");
     let gallery = args.iter().position(|arg| arg == "--gallery").and_then(|at| args.get(at + 1)).map(PathBuf::from);
-    // (the gallery is a program of its own: it never hands over to a Dictate that's already running)
-    let flags = if gallery.is_some() { gio::ApplicationFlags::NON_UNIQUE } else { gio::ApplicationFlags::empty() };
-    let app = Application::builder().application_id("uk.dictate.Dictate").flags(flags).build();
+    let testing = std::env::var_os("DICTATE_TEST").is_some();
+    let shot = args.iter().position(|arg| arg == "--shot").and_then(|at| Some((args.get(at + 1)?.clone(), args.get(at + 2)?.clone())));
+    let _lock = (!once && gallery.is_none() && !testing && shot.is_none()).then(only_instance);
+    glib::set_prgname(Some("dictate")); // its windows' class: for the desktop's icon and name
+    glib::set_application_name("Dictate");
+    // (never handed over to a Dictate that's already running: the port says whether one is)
+    let app = Application::builder().application_id("uk.dictate.Dictate").flags(gio::ApplicationFlags::NON_UNIQUE).build();
     // The gallery is in the dark scheme unless told, whatever the desktop's; the app follows the desktop.
     let scheme = if light { Some(design::Scheme::Light) } else { gallery.as_ref().map(|_| design::Scheme::Dark) };
     app.connect_startup(move |_| design::install(scheme));
@@ -36,32 +58,75 @@ fn main() -> glib::ExitCode {
         if let Some(out) = &gallery {
             return gallery::run(app, out.clone());
         }
-        let window = ApplicationWindow::builder().application(app).title("Dictate").default_width(320).decorated(false).build();
-        window.set_child(Some(&Label::new(Some("Dictate, in GTK 4"))));
-        WidgetExt::realize(&window);
-        xwin::hints(&window, "UTILITY", true, true);
-        xwin::move_to(&window, 300, 200);
-        window.present();
-        window.connect_map(|window| xwin::keep_above(window, true, true));
-        xwin::keep_above(&window, true, true);
-        println!("shown with GTK {}.{}.{}", gtk::major_version(), gtk::minor_version(), gtk::micro_version());
-        if std::env::args().any(|arg| arg == "--once") {
-            let (app, window) = (app.clone(), window.clone());
-            glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
-                println!("at {:?}", xwin::position(&window));
-                xwin::move_to(&window, 420, 260);
-                // another app's window, opened and brought forward after ours: ours stays above it
-                let other = gtk::Window::builder().title("Another window").default_width(600).default_height(400).build();
-                other.present();
-                std::mem::forget(other);
-                let (app, window) = (app.clone(), window.clone());
-                glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
-                    println!("moved to {:?}", xwin::position(&window));
-                    println!("on top: {:?}", xwin::on_top(&window));
-                    app.quit();
-                });
-            });
+        if once {
+            return proof(app);
         }
+        if testing {
+            return harness::run(app);
+        }
+        if let Some((page, out)) = &shot {
+            return shoot(app, page, out);
+        }
+        let ports = ports::real(paths::root(), |playing| {
+            // a recording played back isn't to be transcribed off the speakers
+            app::on_main(move |app| drop(app.session().map(|session| session.mute("them", playing))));
+        });
+        let dictate = app::App::start(app, paths::data(), ports, app::Pace::default());
+        let data = dictate.data.clone();
+        let keys = hotkey::Hotkey::start(
+            Box::new(|event| app::on_main(move |app| app.on_hotkey(event))),
+            Some(Box::new(move |letter| refinements::letters(&data).contains(&letter.to_string()))),
+        );
+        dictate.set_keys(Arc::new(keys));
     });
     app.run_with_args(&[] as &[&str])
+}
+
+/// `--shot <page> <out.png>`: the app, started on the data in $DICTATE_DATA (with no hotkey, and no speech model
+/// loaded), with the Dictate window open on page (dictations, transcripts, refinements, voices or settings);
+/// a picture of that window is saved to out.png, and it quits. For looking at a page while working on it, in
+/// the tests' isolated desktop: never on your own.
+fn shoot(app: &Application, page: &str, out: &str) {
+    unsafe { std::env::set_var("DICTATE_NO_LOAD", "1") };
+    let dictate = app::App::start(app, paths::data(), ports::real(paths::root(), |_| {}), app::Pace::default());
+    dictate.open_hub(page, true, hub::Args::default());
+    let (app, out) = (app.clone(), out.to_string());
+    glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+        let window = dictate.hub.borrow().as_ref().map(|hub| hub.win.clone());
+        match window.map(|window| harness::widgets::screenshot(&window, &out)) {
+            Some(Ok(())) => println!("{out}"),
+            other => eprintln!("no picture: {other:?}"),
+        }
+        app.quit();
+    });
+}
+
+/// A window put somewhere, that says where it is and whether it stays on top.
+fn proof(app: &Application) {
+    let window = ApplicationWindow::builder().application(app).title("Dictate").default_width(320).decorated(false).build();
+    window.set_child(Some(&Label::new(Some("Dictate, in GTK 4"))));
+    WidgetExt::realize(&window);
+    xwin::hints(&window, "UTILITY", true, true);
+    xwin::move_to(&window, 300, 200);
+    window.present();
+    window.connect_map(|window| xwin::keep_above(window, true, true));
+    xwin::keep_above(&window, true, true);
+    println!("shown with GTK {}.{}.{}", gtk::major_version(), gtk::minor_version(), gtk::micro_version());
+    {
+        let (app, window) = (app.clone(), window.clone());
+        glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+            println!("at {:?}", xwin::position(&window));
+            xwin::move_to(&window, 420, 260);
+            // another app's window, opened and brought forward after ours: ours stays above it
+            let other = gtk::Window::builder().title("Another window").default_width(600).default_height(400).build();
+            other.present();
+            std::mem::forget(other);
+            let (app, window) = (app.clone(), window.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                println!("moved to {:?}", xwin::position(&window));
+                println!("on top: {:?}", xwin::on_top(&window));
+                app.quit();
+            });
+        });
+    }
 }

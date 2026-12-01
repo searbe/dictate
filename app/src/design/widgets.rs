@@ -258,6 +258,7 @@ pub fn group_header(label: &str) -> gtk::Label {
 /// A labelled input: the label is above widget, help under it.
 pub fn field(label: &str, widget: &impl IsA<gtk::Widget>, help: Option<&str>) -> gtk::Box {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    column.set_widget_name(&format!("field:{label}")); // (how the tests find an input: by the label above it)
     column.append(&text(label, "field-label"));
     column.append(widget);
     if let Some(help) = help {
