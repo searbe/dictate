@@ -8,6 +8,11 @@
 //! - `stretches`, `pause`, with samples: `stretches` ([start, length], in samples) and, in a block, their sound.
 //! - `voiceprint`, with samples: a block of 192 f32 (a unit vector).
 //! - `changes`, with samples: `changes` (seconds: where the voice changes).
+//! - `llm` (the language model's server, llm.rs), `do`: `warm` (`mode`: "gpu" or "cpu", `hold`), `release`,
+//!   `keep` (`on`), `stop` (`if_idle`), `to_gpu`, `mode`, `gpu_ok`, `gpu_present`; and `chat` (`system`, `user`,
+//!   `max_tokens`, `temperature`, `schema`, `timeout`, `hold`, `mode`: answered with `text`, or `error`, or `cut`:
+//!   the answer wasn't whole), `tokens` (`text`), `fits` (`system`, `user`, `max_tokens`). Each with `setup`:
+//!   where the server and models are (`server`, `gpu_model`, `cpu_model`), `context` and `idle`.
 //! - `ear`, `ear` (a number of Dictate's choosing), `whole`, `path`, `pause`, `text`, `preview`, `piece`: start
 //!   transcribing a recording as it's made (live.rs). Then `push` with 16-bit samples, `anew`, and `finish`
 //!   (answered with the whole `text`), each with its `ear`.
@@ -23,9 +28,20 @@
 //!   `voiceprints` (answered with `voices`: [label, sound]), `say` and `previewing` (a stretch, or what's being
 //!   said, given whole: Dictate's tests), `played` with 16-bit samples (the speakers', when nothing records
 //!   them), and `end_call`, once its ears have finished (answered once everything heard is in the transcript).
+/// A line in the log (our error output, which is Dictate's: the journal), written whole: in pieces, as
+/// eprintln! writes it, it lands in the middle of a line Dictate is writing.
+#[macro_export]
+macro_rules! log {
+    ($($part:tt)*) => {{
+        use std::io::Write;
+        let _ = std::io::stderr().write_all((format!($($part)*) + "\n").as_bytes());
+    }};
+}
+
 mod call;
 mod echo;
 mod live;
+mod llm;
 mod models;
 mod proto;
 mod record;
@@ -68,7 +84,7 @@ fn main() {
             .get_or_init(|| match Models::load(&folder) {
                 Ok(models) => Arc::new(models),
                 Err(why) => {
-                    eprintln!("dictate-core: {why}");
+                    crate::log!("dictate-core: {why}");
                     std::process::exit(1);
                 }
             })
@@ -77,6 +93,11 @@ fn main() {
     let mut ears: HashMap<u64, Sender<live::In>> = HashMap::new();
     let mut recordings: HashMap<u64, record::Recording> = HashMap::new();
     let mut calls: HashMap<u64, Arc<call::Call>> = HashMap::new();
+    let llm = llm::Server::new();
+    // What's asked of the language model's server, in the order it's asked, without holding anything else up
+    // (stopping it can take seconds).
+    let (to_llm, for_llm) = channel::<Box<dyn FnOnce() + Send>>();
+    thread::spawn(move || for_llm.into_iter().for_each(|ask| ask()));
     let mut requests = BufReader::new(std::io::stdin().lock());
     while let Ok(Some(Message { head, block })) = proto::read(&mut requests) {
         let (id, to, models) = (head["id"].clone(), out.clone(), models.clone());
@@ -205,6 +226,53 @@ fn main() {
                 })),
                 None => answer(json!({}), Vec::new()),
             },
+            "llm" => {
+                let (llm, setup) = (llm.clone(), llm::Setup::from(&head["setup"]));
+                let flag = |name: &str| head[name].as_bool().unwrap_or(false);
+                let mode = head["mode"].as_str().unwrap_or("cpu").to_string();
+                let (hold, on, if_idle) = (flag("hold"), flag("on"), flag("if_idle"));
+                let what = head["do"].as_str().unwrap_or("").to_string();
+                let _ = to_llm.send(Box::new(move || match what.as_str() {
+                    "warm" => llm.warm(&setup, &mode, hold),
+                    "release" => llm.release(),
+                    "keep" => llm.keep(on),
+                    "stop" => {
+                        llm.stop(if_idle);
+                        answer(json!({}), Vec::new());
+                    }
+                    "to_gpu" => answer(json!({"did": llm.to_gpu(&setup)}), Vec::new()),
+                    "mode" => answer(json!({"mode": llm.mode()}), Vec::new()),
+                    "gpu_ok" => answer(json!({"is": llm::gpu_ok(&setup)}), Vec::new()),
+                    _ => answer(json!({"is": llm::gpu_present(&setup)}), Vec::new()),
+                }));
+            }
+            "chat" | "tokens" | "fits" => {
+                let (llm, setup) = (llm.clone(), llm::Setup::from(&head["setup"]));
+                drop(thread::spawn(move || {
+                    let text = |name: &str| head[name].as_str().unwrap_or("").to_string();
+                    let (mode, max_tokens) = (text("mode"), head["max_tokens"].as_u64().unwrap_or(500));
+                    let answered = match head["op"].as_str().unwrap_or("") {
+                        "tokens" => llm.tokens(&setup, &mode, &text("text")).map(|n| json!({"tokens": n})),
+                        "fits" => llm.fits(&setup, &mode, &text("system"), &text("user"), max_tokens).map(|fits| json!({"fits": fits})),
+                        _ => {
+                            let schema = Some(&head["schema"]).filter(|schema| !schema.is_null());
+                            let timeout = std::time::Duration::from_secs_f64(head["timeout"].as_f64().unwrap_or(60.0));
+                            let temperature = head["temperature"].as_f64().unwrap_or(0.0);
+                            let hold = head["hold"].as_bool().unwrap_or(true);
+                            llm.chat(&setup, &mode, &text("system"), &text("user"), max_tokens, temperature, schema, timeout, hold)
+                                .map(|text| json!({"text": text}))
+                        }
+                    };
+                    answer(
+                        match answered {
+                            Ok(head) => head,
+                            Err(llm::Wrong::Server(why)) => json!({"error": why}),
+                            Err(llm::Wrong::Cut(why)) => json!({"cut": why}),
+                        },
+                        Vec::new(),
+                    );
+                }));
+            }
             // (for checking voices.rs's turns and by_word against what they were ported from)
             "turns" | "by_word" => drop(thread::spawn(move || {
                 let models = models();
@@ -271,7 +339,7 @@ fn main() {
                 None => answer(json!({}), Vec::new()),
             },
             other => {
-                eprintln!("dictate-core: unknown request {other:?}");
+                crate::log!("dictate-core: unknown request {other:?}");
                 if !head["id"].is_null() {
                     answer(json!({"unknown": other}), Vec::new()); // (so whoever asked isn't left waiting)
                 }

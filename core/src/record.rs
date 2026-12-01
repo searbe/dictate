@@ -78,7 +78,7 @@ pub fn start(settings: Settings, out: Out) -> io::Result<Recording> {
     let is_hushed = hushed.clone();
     std::thread::spawn(move || {
         if let Err(err) = pump(ours, file, &settings, &is_hushed, &out) {
-            eprintln!("dictate-core: recording to {} stopped: {err}", settings.path);
+            crate::log!("dictate-core: recording to {} stopped: {err}", settings.path);
         }
         if let Ok(id) = stopped.recv() {
             let _ = out.send(Message { head: json!({"id": id}), block: Vec::new() });
@@ -115,7 +115,7 @@ fn pump(mut from: UnixStream, file: File, settings: &Settings, hushed: &AtomicBo
         let have = got + (chunk.len() + waiting(&from)) / 2; // (what's waiting to be read isn't lost)
         let short = (now - began).as_secs_f64() - have as f64 / RATE as f64;
         if short > GAP {
-            eprintln!("dictate-core: recording: {short:.1} s of {} didn't arrive: silence instead", settings.path);
+            crate::log!("dictate-core: recording: {short:.1} s of {} didn't arrive: silence instead", settings.path);
             let missing = (short * RATE as f64) as usize * 2;
             for at in (0..missing).step_by(PIECE) {
                 pass_on(&mut saved, vec![0u8; PIECE.min(missing - at)])?;

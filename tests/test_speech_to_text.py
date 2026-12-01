@@ -194,7 +194,8 @@ def test_a_call_is_transcribed_as_it_is_recorded_and_saved_as_it_was_heard(stt, 
     from dictate import osio
     bin_dir, heard_file = tmp_path / "bin", tmp_path / "heard.raw"
     bin_dir.mkdir()
-    heard_file.write_bytes(np.concatenate([silence(0.3), sample("en"), silence(1.5)]).tobytes())
+    heard_file.write_bytes(np.concatenate([silence(0.3), sample("en"), silence(3)]).tobytes())  # (the pause
+    # that ends the stretch is 1.2 s: with 1.5 s it only just did, 2 runs in 3)
     (bin_dir / "pw-record").write_text(f"#!/bin/sh\ncat {heard_file}\nexec sleep 60\n")
     (bin_dir / "pw-record").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
