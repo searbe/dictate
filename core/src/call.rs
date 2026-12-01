@@ -18,12 +18,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rustfft::{FftPlanner, num_complex::Complex};
-use serde_json::{Value, json};
 
 use crate::echo::Echo;
 use crate::live::Heard;
 use crate::models::{Models, RATE};
-use crate::proto::{Message, Out};
 use crate::voices::{self, Print, Voices};
 
 const PIECE: f32 = 0.4; // seconds: who said a stretch is worked out between pauses this short, where people take turns
@@ -32,6 +30,35 @@ const WINDOW: f64 = 60.0; // and how much before it the segmentation model hears
 const RECENT: f64 = 300.0; // seconds of the speakers kept for that: longer than a stretch can be, plus both of those
 const ECHO: f64 = 0.6; // share of a stretch's words also heard through the speakers at the same time, for it to be an echo
 const R: f64 = RATE as f64;
+
+/// A line of the transcript, as whoever keeps the call is told it: who said it ("me" or "them"), when (seconds
+/// into the call), what, what they're called, and whether it's still to be split between voices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    pub who: String,
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    pub name: String,
+    pub pending: bool,
+}
+
+/// What someone is saying now, not yet transcribed whole.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saying {
+    pub start: f64,
+    pub name: String,
+    pub text: String,
+}
+
+/// The transcript as it is now: its lines in time order, what's being said, and whether something was added
+/// to it just now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transcript {
+    pub lines: Vec<Said>,
+    pub previews: Vec<Saying>,
+    pub added: bool,
+}
 
 /// Whose a line is: nobody's in particular (the microphone's is yours; the speakers', without the voice model,
 /// "theirs"), not known yet (the first from the speakers, not split between voices yet), or a part's voice.
@@ -119,8 +146,7 @@ struct Stretch {
 }
 
 pub struct Call {
-    id: u64,
-    out: Out,
+    tell: Box<dyn Fn(Transcript) + Send + Sync>, // whoever keeps the call is told the transcript, each time it changes
     models: Arc<dyn Fn() -> Arc<Models> + Send + Sync>, // (loaded when first needed)
     began: Instant,
     state: Mutex<State>,
@@ -137,13 +163,12 @@ pub struct Call {
 
 impl Call {
     pub fn new(
-        id: u64, models: Arc<dyn Fn() -> Arc<Models> + Send + Sync>, voices: bool, segmenter: bool,
-        remembered: Vec<(String, Print)>, out: Out,
+        models: Arc<dyn Fn() -> Arc<Models> + Send + Sync>, voices: bool, segmenter: bool,
+        remembered: Vec<(String, Print)>, tell: impl Fn(Transcript) + Send + Sync + 'static,
     ) -> Arc<Self> {
         let (settling, to_settle) = channel::<Option<Stretch>>();
         let call = Arc::new(Self {
-            id,
-            out,
+            tell: Box::new(tell),
             models,
             voices,
             segmenter,
@@ -220,28 +245,31 @@ impl Call {
         let mut kept: Vec<&Line> =
             state.heard.iter().filter(|line| !state.left_out(&line.who, line.start, line.end, &line.text, &them)).collect();
         kept.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let lines: Vec<Value> = kept
+        let lines = kept
             .iter()
-            .map(|line| {
-                let pending = line.who == "them" && state.pending.contains(&line.start);
-                json!([line.who, line.start, line.end, line.text, state.name(line), pending])
+            .map(|line| Said {
+                who: line.who.clone(),
+                start: line.start,
+                end: line.end,
+                text: line.text.clone(),
+                name: state.name(line),
+                pending: line.who == "them" && state.pending.contains(&line.start),
             })
             .collect();
         // What's being said, not yet transcribed whole (not when it would be left out: muted, or an echo).
         let mut saying: Vec<(&String, &(f64, String))> = state.previewing.iter().collect();
         saying.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
         let theirs: Vec<(f64, f64, &str)> = state.previewing.get("them").map(|(start, text)| (*start, now, text.as_str())).into_iter().collect();
-        let previews: Vec<Value> = saying
+        let previews = saying
             .into_iter()
             .filter(|(who, (start, text))| !state.left_out(who, *start, now, text, &theirs))
             .map(|(who, (start, text))| {
                 // (whose voice it is comes once it's whole)
                 let name = if who == "them" && self.voices { "…" } else if who == "me" { "Me" } else { "Them" };
-                json!([start, name, text])
+                Saying { start: *start, name: name.into(), text: text.clone() }
             })
             .collect();
-        let head = json!({"event": "transcript", "call": self.id, "lines": lines, "previews": previews, "added": added});
-        let _ = self.out.send(Message { head, block: Vec::new() });
+        (self.tell)(Transcript { lines, previews, added });
     }
 
     /// A stretch, whole, with nothing to work out (Dictate's tests say what's heard this way): print, its

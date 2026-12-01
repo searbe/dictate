@@ -176,7 +176,14 @@ fn main() {
                     (voice[0].as_str().unwrap_or("").to_string(), print)
                 });
                 let loaded = Arc::new(models.clone());
-                let new = call::Call::new(call, loaded, flag("voices"), flag("segmenter"), remembered.collect(), out.clone());
+                let to = out.clone();
+                let tell = move |transcript: call::Transcript| {
+                    let lines: Vec<Value> = transcript.lines.iter().map(|l| json!([l.who, l.start, l.end, l.text, l.name, l.pending])).collect();
+                    let previews: Vec<Value> = transcript.previews.iter().map(|p| json!([p.start, p.name, p.text])).collect();
+                    let head = json!({"event": "transcript", "call": call, "lines": lines, "previews": previews, "added": transcript.added});
+                    let _ = to.send(Message { head, block: Vec::new() });
+                };
+                let new = call::Call::new(loaded, flag("voices"), flag("segmenter"), remembered.collect(), tell);
                 calls.insert(call, new);
                 answer(json!({}), Vec::new());
             }
