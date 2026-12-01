@@ -8,7 +8,6 @@ requires-python = ">=3.12"
 # GTK's Python bindings (PyGObject, pycairo) aren't listed: the setup scripts take them from the system
 # (Linux, macOS) or from the GTK runtime's own wheels (Windows). Linux also takes evdev from the system.
 dependencies = [
-    "sherpa-onnx",
     "numpy",
     "soundfile",
     "pynput; sys_platform != 'linux'",

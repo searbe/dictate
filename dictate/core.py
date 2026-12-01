@@ -4,8 +4,9 @@ threads reading the recordings. (In this one, sherpa-onnx's Python kept every ot
 as it worked out where a voice changed, 3 s at a time: on 2026-12-01 a call lost an eighth of its sound that way.)
 
 Started when first needed, and again if it's gone; it stops when Dictate does (its input closes). ask() sends a
-request and waits for its answer; send() doesn't wait. What an ear (stt.Live) hears comes back as events, passed
-to its heard(head, block) on the reader's thread. Messages are as core/src/proto.rs says."""
+request and waits for its answer; send() doesn't wait. What an ear (stt.Live) hears, and what happens to a
+recording (osio.Recorder), comes back as events, passed to its heard(head, block) on the reader's thread.
+Messages are as core/src/proto.rs says."""
 import itertools
 import json
 import logging
@@ -29,7 +30,7 @@ class Core:
     def __init__(self):
         self.proc, self.lock, self.ids = None, threading.Lock(), itertools.count(1)
         self.waiting = {}  # request id: [threading.Event, answer, the process asked], until it's answered
-        self.ears = {}  # ear id: its heard(head, block)
+        self.ears = {}  # ear or recording id: its heard(head, block)
 
     def _start(self):
         if not PROGRAM.exists():
@@ -70,6 +71,12 @@ class Core:
         self.send({"op": "ear", "ear": ear, **settings})
         return ear
 
+    def listen(self, heard):
+        """An id for a recording: its events go to heard(head, block), on the reader's thread."""
+        rec = next(self.ids)
+        self.ears[rec] = heard
+        return rec
+
     def _read(self, proc):
         def exactly(n):
             data = proc.stdout.read(n)
@@ -81,7 +88,7 @@ class Core:
                 head_length, block_length = struct.unpack("<II", exactly(8))
                 head, block = json.loads(exactly(head_length)), exactly(block_length)
                 if "event" in head:
-                    heard = self.ears.get(head["ear"])
+                    heard = self.ears.get(head.get("ear", head.get("rec")))
                     if heard:
                         heard(head, block)
                 elif head.get("id") in self.waiting:
@@ -96,7 +103,7 @@ class Core:
 
 
 core = Core()
-ask, send, ear = core.ask, core.send, core.ear
+ask, send, ear, listen = core.ask, core.send, core.ear, core.listen
 
 
 def forget(ear):

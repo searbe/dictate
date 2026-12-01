@@ -47,7 +47,6 @@ ECHO = 0.6  # share of a stretch's words also heard through the speakers at the 
 STAMP = "%Y-%m-%d %H.%M.%S"  # a transcript's file name: when it started
 AHEAD = 10.0  # seconds of the speakers heard after a stretch before it's split between voices (the segmenter
 WINDOW = 60.0  # tells a change better hearing what follows), and how much before it the segmenter hears too
-SOUND = 0.01  # loudness (RMS, full scale 1) of a tenth of a second heard while paused that counts as a sound
 RECENT = 300.0  # seconds of the speakers kept for that: longer than a stretch can be, plus both of those
 PENDING, UNKNOWN = "pending", -1  # a stretch from the speakers still to be split between voices; whose it is so far
 LASTED = re.compile(r"^Lasted (.+), until (\d\d):(\d\d)\.$", re.M)
@@ -482,9 +481,9 @@ class Session:
             live = stt.Live(pause=PAUSE, on_text=lambda *heard, who=who: self.hear(who, *heard),
                             on_preview=lambda *so_far, who=who: self.preview(who, *so_far))
             rec = osio.Recorder()
-            rec.start(path, speakers=speakers, echo_cancel=not speakers, mic=mic, hush=self.hush,
-                      on_audio=(lambda chunk, push=live.push: (self.echo.played(chunk), self.recent.add(chunk),
-                                                               push(chunk))) if speakers else live.push,
+            rec.start(path, speakers=speakers, echo_cancel=not speakers, mic=mic, live=live,
+                      on_audio=(lambda chunk: (self.echo.played(chunk), self.recent.add(chunk))) if speakers else None,
+                      on_sound=lambda: GLib.idle_add(lambda: self.on_sound() and False),
                       on_move=live.anew, on_lost=lambda seconds: GLib.idle_add(self._lost, seconds))
             self.recorders.append(rec)
             self.recordings.append(path)
@@ -647,21 +646,15 @@ class Session:
         """The recorder of the microphone (the one microphone.py moves, if the microphone changes)."""
         return self.recorders[[who for who, _ in SOURCES].index("me")]
 
-    def hush(self, chunk):
-        """While paused (on the recorder's thread): True, so the recordings get silence instead of what's heard,
-        and nothing is transcribed (the recordings stay as long as the transcript's clock). What's heard is still
-        listened to, and on_sound() runs if it's louder than SOUND."""
-        if not self.paused:
-            return False
-        samples = np.frombuffer(chunk, np.int16).astype(np.float32) / 32768
-        if len(samples) and float(np.sqrt(np.mean(samples ** 2))) > SOUND:
-            GLib.idle_add(lambda: self.on_sound() and False)
-        return True
-
     def pause(self, on):
+        """While paused, the recordings get silence instead of what's heard, and nothing is transcribed (the
+        recordings stay as long as the transcript's clock). What's heard is still listened to, and on_sound()
+        runs when it's a sound (osio.Recorder.hush)."""
         if self.paused and not on:
             self.resumed = self.now()
         self.paused = on
+        for rec in self.recorders:
+            rec.hush(on)
         for who in self.muted:
             self.mute(who, on)
         self.on_change()

@@ -11,14 +11,20 @@
 //! - `ear`, `ear` (a number of Dictate's choosing), `whole`, `path`, `pause`, `text`, `preview`, `piece`: start
 //!   transcribing a recording as it's made (live.rs). Then `push` with 16-bit samples, `anew`, and `finish`
 //!   (answered with the whole `text`), each with its `ear`.
+//! - `record`, `rec` (a number of Dictate's choosing), `program` (pw-record and its arguments), `path` (the Ogg
+//!   Opus file to save), `ear` (the ear to pass it to, if any), `chunks` (whether Dictate wants the sound too):
+//!   start recording (record.rs); answered once it has, or with `error`. Then `hush`, `on`, and `stop`
+//!   (answered once everything recorded is saved and passed on), each with its `rec`.
 mod live;
 mod models;
 mod proto;
+mod record;
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::os::fd::FromRawFd;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -58,6 +64,7 @@ fn main() {
             .clone()
     };
     let mut ears: HashMap<u64, Sender<live::In>> = HashMap::new();
+    let mut recordings: HashMap<u64, record::Recording> = HashMap::new();
     let mut requests = BufReader::new(std::io::stdin().lock());
     while let Ok(Some(Message { head, block })) = proto::read(&mut requests) {
         let (id, to, models) = (head["id"].clone(), out.clone(), models.clone());
@@ -67,6 +74,7 @@ fn main() {
             let _ = to.send(Message { head, block });
         };
         let ear = head["ear"].as_u64().unwrap_or(0);
+        let rec = head["rec"].as_u64().unwrap_or(0);
         match head["op"].as_str().unwrap_or("") {
             "load" => drop(thread::spawn(move || {
                 models();
@@ -109,6 +117,38 @@ fn main() {
             "finish" => match ears.remove(&ear) {
                 Some(to) => drop(to.send(live::In::Finish(head["id"].clone()))),
                 None => answer(json!({"text": ""}), Vec::new()),
+            },
+            "record" => {
+                let strings = |value: &Value| -> Vec<String> {
+                    value.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect()
+                };
+                let settings = record::Settings {
+                    id: rec,
+                    program: strings(&head["program"]),
+                    path: head["path"].as_str().unwrap_or("").into(),
+                    ear: ears.get(&ear).cloned(),
+                    chunks: head["chunks"].as_bool().unwrap_or(false),
+                };
+                match record::start(settings, out.clone()) {
+                    Ok(recording) => {
+                        recordings.insert(rec, recording);
+                        answer(json!({}), Vec::new());
+                    }
+                    Err(err) => answer(json!({"error": err.to_string()}), Vec::new()),
+                }
+            }
+            "hush" => {
+                if let Some(recording) = recordings.get(&rec) {
+                    recording.hushed.store(head["on"].as_bool().unwrap_or(false), Ordering::Relaxed);
+                }
+            }
+            "stop" => match recordings.remove(&rec) {
+                Some(mut recording) => {
+                    unsafe { libc::kill(recording.child.id() as i32, libc::SIGTERM) };
+                    let _ = recording.stop.send(head["id"].clone());
+                    thread::spawn(move || recording.child.wait()); // (its exit is collected; nobody waits for it)
+                }
+                None => answer(json!({}), Vec::new()),
             },
             other => eprintln!("dictate-core: unknown request {other:?}"),
         }

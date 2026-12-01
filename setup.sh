@@ -1,6 +1,6 @@
 #!/bin/sh
 # Linux: SteamOS / KDE (the main platform), or Ubuntu 24.04+ / Debian. Installs everything into this folder
-# only: .venv (Python deps), bin/ (llama.cpp) and models/. Safe to re-run (e.g. after a SteamOS update
+# only: .venv (Python deps), bin/ (llama.cpp), models/ and core/target (dictate-core). Safe to re-run (e.g. after a SteamOS update
 # changes the system Python). On Ubuntu/Debian it first installs the system pieces SteamOS already ships.
 set -e
 cd "$(dirname "$0")"
@@ -45,6 +45,16 @@ esac
 .venv/bin/python -c "" 2>/dev/null || { rm -rf .venv; python3 -m venv --system-site-packages .venv; }
 .venv/bin/pip install -q --no-cache-dir --disable-pip-version-check --upgrade --upgrade-strategy eager -e .
 .venv/bin/python scripts/fetch.py
+# dictate-core (core/): the speech and voice models and call recording, in Rust. Built with cargo if this
+# machine can link C (it needs cmake too, for libopus); else in a container (SteamOS has no C compiler).
+if command -v cargo >/dev/null && command -v cc >/dev/null && command -v cmake >/dev/null; then
+    (cd core && cargo build --release)
+elif command -v podman >/dev/null; then
+    ./cargo.sh build --release
+else
+    echo "dictate-core isn't built: install Rust (rustup.rs), a C compiler and cmake, or podman, and run ./setup.sh again." >&2
+    exit 1
+fi
 
 cat > dictate.desktop <<EOD
 [Desktop Entry]

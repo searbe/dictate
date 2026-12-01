@@ -1,0 +1,3 @@
+# What cargo.sh builds dictate-core in: Rust, a C compiler, and cmake (libopus is built from source and linked in).
+FROM docker.io/library/rust:1-trixie
+RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*

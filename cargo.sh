@@ -5,7 +5,10 @@
 # DICTATE_BUILD_CPUS overrides how many threads it may use.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-img=docker.io/library/rust:1-trixie
+img=localhost/dictate-build:1
+if ! podman image exists "$img"; then  # (the first time: about 1.5 GB to download)
+  podman build -q -t "$img" -f "$here/core/build/Containerfile" "$here/core/build" >/dev/null
+fi
 cache=${DICTATE_CARGO_CACHE:-$HOME/.cache/dictate-cargo}
 threads=$(nproc)
 cpus=${DICTATE_BUILD_CPUS:-$(( threads > 4 ? threads - 3 : threads ))}

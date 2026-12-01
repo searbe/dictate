@@ -1,6 +1,8 @@
 """Speech-to-text with the real models (Silero VAD + Parakeet). Deterministic: the same audio always gives the
 same text. Needs the downloaded models; uses the sample recordings that come with Parakeet."""
+import os
 import re
+import sys
 import threading
 import time
 import wave
@@ -181,3 +183,35 @@ def test_letting_go_after_a_pause_the_text_is_ready(stt):
 
     assert whole.finish() == ASK_NOT
     assert time.monotonic() - started < 0.1  # (recognising it would take ~0.15 s)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux records with pw-record")
+def test_a_call_is_transcribed_as_it_is_recorded_and_saved_as_it_was_heard(stt, tmp_path, monkeypatch):
+    """dictate-core runs pw-record, passes what it hears to the ear transcribing it and to Dictate, and saves it
+    as Ogg Opus: played back, the file says the same. (A stand-in pw-record, that plays the sample.)"""
+    import soundfile
+
+    from dictate import osio
+    bin_dir, heard_file = tmp_path / "bin", tmp_path / "heard.raw"
+    bin_dir.mkdir()
+    heard_file.write_bytes(np.concatenate([silence(0.3), sample("en"), silence(1.5)]).tobytes())
+    (bin_dir / "pw-record").write_text(f"#!/bin/sh\ncat {heard_file}\nexec sleep 60\n")
+    (bin_dir / "pw-record").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    stt.core.core.proc.kill()  # (dictate-core finds pw-record on the PATH it was started with: start it again)
+    stt.core.core.proc.wait()
+    said, passed_on = [], []
+    live = stt.Live(pause=1.2, on_text=lambda start, end, text, *_: said.append(text))
+    rec = osio.Recorder()
+
+    rec.start(str(tmp_path / "call.ogg"), live=live, on_audio=passed_on.append)
+    deadline = time.monotonic() + 10
+    while not said and time.monotonic() < deadline:
+        time.sleep(0.05)
+    rec.stop()
+
+    assert live.finish() == ASK_NOT and said == [ASK_NOT]
+    assert b"".join(passed_on) == heard_file.read_bytes()
+    saved, rate = soundfile.read(str(tmp_path / "call.ogg"), dtype="int16")
+    assert rate == RATE and len(saved) == pytest.approx(len(heard_file.read_bytes()) // 2, abs=RATE // 100)
+    assert words(stt.transcribe(save(tmp_path / "saved.wav", saved))) == words(ASK_NOT)

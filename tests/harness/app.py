@@ -39,7 +39,7 @@ speech = {"next": None}  # what the user will say during the next recording
 heard = {}  # recording path -> what was said during it
 ears = []  # the transcriptions following a recording as it's made (transcribe mode), newest last
 losses = {}  # "mic" or "speakers": the on_lost of the recorder streaming it (transcribe mode)
-hushes = {}  # "mic" or "speakers": the hush of the recorder streaming it (transcribe mode)
+hushes = {}  # "mic" or "speakers": the recorder streaming it (transcribe mode)
 microphones = []  # the microphones connected: [(name, description)], the default one first
 
 
@@ -57,21 +57,23 @@ REAL_SPEECH, REAL_SPEAKERS = os.environ.get("DICTATE_TEST_SPEECH"), os.environ.g
 
 
 class Recorder:
-    def start(self, path, speakers=False, on_audio=None, echo_cancel=False, mic=None, hush=None,
-              on_move=lambda: None, on_lost=lambda seconds: None):
-        self.speakers, self.on_move = speakers, on_move
-        if hush:
-            hushes["speakers" if speakers else "mic"] = hush
+    def start(self, path, speakers=False, live=None, on_audio=None, echo_cancel=False, mic=None,
+              on_sound=lambda: None, on_move=lambda: None, on_lost=lambda seconds: None):
+        self.speakers, self.on_move, self.on_sound, self.hushed = speakers, on_move, on_sound, False
+        if live is not None:
+            hushes["speakers" if speakers else "mic"] = self
             losses["speakers" if speakers else "mic"] = on_lost
         real = REAL_SPEAKERS if speakers else REAL_SPEECH
         audio = bytes(3200)  # what the microphone or speakers give: silence, or the speech
         if real:
             with wave.open(real) as sample:
                 audio = sample.readframes(sample.getnframes())
-        if on_audio:  # streamed as it's recorded (transcribe mode)
+        if live is not None:  # streamed as it's recorded (transcribe mode)
             if ears:  # (not when it's the real stt.Live)
                 ears[-1].source = "speakers" if speakers else "mic"  # the stt.Live it streams to: the newest
-            on_audio(audio)
+            live.push(audio)
+            if on_audio:
+                on_audio(audio)
             Path(path).write_bytes(b"recording")
         else:
             with wave.open(path, "wb") as w:  # a real recording, as the microphone would leave
@@ -79,6 +81,9 @@ class Recorder:
                 w.writeframes(audio)
             heard[path], speech["next"] = speech["next"], None
         event("recording", path=path, speakers=speakers, echo_cancel=echo_cancel, mic=mic)
+
+    def hush(self, on):
+        self.hushed = on
 
     def move(self, mic):
         event("recording_moved", mic=mic, speakers=self.speakers)
@@ -322,8 +327,10 @@ def cmd_hear_so_far(text, source, length=1.0):
 def cmd_sound(source, loud=True):
     """A tenth of a second of sound (or, not loud, near silence) reaches the recorder of source ("mic" or
     "speakers"): whether it's saved as silence instead."""
-    samples = (np.sin(np.arange(1600) / 5) * (8000 if loud else 30)).astype(np.int16)
-    return {"hushed": hushes[source](samples.tobytes())}
+    rec = hushes[source]
+    if rec.hushed and loud:
+        rec.on_sound()
+    return {"hushed": rec.hushed}
 
 
 def cmd_lose(source, seconds):
