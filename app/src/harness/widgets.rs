@@ -129,13 +129,10 @@ pub fn click(root: &impl IsA<gtk::Widget>, label: &str, nth: usize) -> Result<()
         check.set_active(!check.is_active());
         return Ok(());
     }
-    // a setting's row: the box that has both the title and a switch
-    for row in of_kind::<gtk::Box>(root) {
-        let direct = texts(&row).iter().any(|text| text == label);
-        if let Some(switch) = of_kind::<gtk::Switch>(&row).first().filter(|_| direct) {
-            switch.set_active(!switch.is_active());
-            return Ok(());
-        }
+    // a setting's row: the innermost box that has both the title and a switch
+    if let Some(switch) = setting::<gtk::Switch>(root, Some(label)).ok().and_then(|row| of_kind::<gtk::Switch>(&row).into_iter().next()) {
+        switch.set_active(!switch.is_active());
+        return Ok(());
     }
     Err(format!("nothing to click called {label:?}: {:?}", texts(root)))
 }
