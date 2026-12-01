@@ -28,16 +28,24 @@ pub fn window(title: Option<&str>) -> Result<gtk::Window, String> {
 
 /// widget and everything inside it, including parts GTK builds itself (header bars, button labels).
 pub fn descendants(widget: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
-    let mut all = vec![widget.clone().upcast::<gtk::Widget>()];
-    let mut next = 0;
-    while next < all.len() {
-        let mut child = all[next].first_child();
+    fn walk(parent: &gtk::Widget, all: &mut Vec<gtk::Widget>) {
+        all.push(parent.clone());
+        let (mut children, mut child) = (Vec::new(), parent.first_child());
         while let Some(widget) = child {
             child = widget.next_sibling();
-            all.push(widget);
+            children.push(widget);
         }
-        next += 1;
+        if parent.is::<gtk::ListBox>() {
+            // (a list's headers aren't among its rows in the order they're shown: top to bottom, then)
+            let top = |widget: &gtk::Widget| widget.compute_bounds(parent).map_or(0.0, |bounds| bounds.y());
+            children.sort_by(|a, b| top(a).total_cmp(&top(b)));
+        }
+        for child in &children {
+            walk(child, all);
+        }
     }
+    let mut all = Vec::new();
+    walk(widget.upcast_ref(), &mut all);
     all
 }
 
@@ -248,14 +256,14 @@ pub fn hover_row(widget: &impl IsA<gtk::Widget>, hover: Option<bool>) {
 }
 
 /// How opaque the widget looks, 0-1: GTK 4 doesn't say what the stylesheet makes of it, so this goes by the
-/// stylesheet's one rule that hides things: a row's actions (in a box of class "row-actions") show only while
-/// the row is hovered, or the keyboard is inside it.
+/// stylesheet's one rule that hides things: a row's actions (in a box of class "actions", in a "row-item") show
+/// only while the row is hovered, or the keyboard is inside it.
 pub fn opacity(widget: &impl IsA<gtk::Widget>) -> f64 {
     let mut shown = widget.opacity();
     let (mut at, mut actions) = (widget.parent(), false);
     while let Some(parent) = at {
         shown *= parent.opacity();
-        actions |= parent.has_css_class("row-actions");
+        actions |= parent.has_css_class("actions") && !parent.has_css_class("shown");
         at = parent.parent();
     }
     let lit = row_of(widget).is_some_and(|row| row.state_flags().intersects(gtk::StateFlags::PRELIGHT | gtk::StateFlags::FOCUS_WITHIN));
