@@ -475,6 +475,7 @@ dependencies = [
  "sherpa-onnx",
  "unicode-normalization",
  "ureq",
+ "zbus",
 ]
 
 [[package]]

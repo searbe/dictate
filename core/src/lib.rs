@@ -20,13 +20,18 @@ pub fn log_line(text: &str) {
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
+pub mod activewin;
 pub mod call;
+pub mod capture;
 pub mod echo;
+pub mod headsets;
 pub mod history;
 pub mod hotkey;
 pub mod live;
 pub mod llm;
+pub mod microphone;
 pub mod models;
+pub mod notify;
 pub mod paste;
 pub mod paths;
 pub mod prompts;
@@ -34,6 +39,7 @@ pub mod proto;
 pub mod record;
 pub mod refine;
 pub mod refinements;
+pub mod remote;
 pub mod settings;
 pub mod store;
 pub mod summary;

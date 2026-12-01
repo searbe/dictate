@@ -26,3 +26,4 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sherpa-onnx = "2.0.3"
 unicode-normalization = "0.1"
 ureq = { version = "2", default-features = false, features = ["json"] }
+zbus = "5"
