@@ -23,9 +23,11 @@ pub fn log_line(text: &str) {
 pub mod call;
 pub mod echo;
 pub mod history;
+pub mod hotkey;
 pub mod live;
 pub mod llm;
 pub mod models;
+pub mod paste;
 pub mod paths;
 pub mod prompts;
 pub mod proto;
