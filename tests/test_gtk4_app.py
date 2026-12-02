@@ -45,6 +45,8 @@ def test_it_starts_for_real_and_stops_cleanly(tmp_path):
     assert app.returncode == 0, log
     assert "app: started" in log and "app: quitting: got SIGTERM" in log and "app: exited" in log, log
     assert "panicked" not in log, log
+    # (made at the start: the first paste came before the desktop had taken up a keyboard made for it)
+    assert "paste: the virtual keyboard is ready" in log, log
     # idle, its main thread rests (it once spent a whole processor redrawing the tray icon without end)
     assert busy < 1, f"its main thread used {busy:.1f} s of processor in 8 s, doing nothing"
     print(log)

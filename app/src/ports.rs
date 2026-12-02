@@ -38,6 +38,8 @@ pub trait Speech: Send + Sync {
 }
 
 pub trait Keyboard: Send + Sync {
+    /// Get ready to paste: called once the hotkey is watching the keyboards.
+    fn prepare(&self) {}
     /// Send the paste shortcut (terminal: Ctrl+Shift+V).
     fn paste(&self, terminal: bool);
     /// Type text key by key (into another computer, through Synergy).
@@ -152,8 +154,8 @@ impl Speech for RealSpeech {
     }
 }
 
-/// The virtual keyboard, made the first time it's needed (after the hotkey's watching, so it doesn't listen to
-/// us); if it can't be made, pasting is only logged.
+/// The virtual keyboard, made by prepare() (after the hotkey's watching, so it doesn't listen to us); if it
+/// can't be made, pasting is only logged.
 struct RealKeyboard(OnceLock<Option<paste::Paster>>);
 
 impl RealKeyboard {
@@ -166,6 +168,14 @@ impl RealKeyboard {
 }
 
 impl Keyboard for RealKeyboard {
+    /// The virtual keyboard is made now, not at the first paste: the desktop takes a moment to take up a new
+    /// keyboard, and keys pressed on it meanwhile are lost (the first dictation after starting wasn't pasted).
+    fn prepare(&self) {
+        if self.paster().is_some() {
+            dictate_core::log!("paste: the virtual keyboard is ready");
+        }
+    }
+
     fn paste(&self, terminal: bool) {
         if let Some(Err(err)) = self.paster().map(|paster| paster.paste(terminal)) {
             dictate_core::log!("paste: couldn't paste: {err}");

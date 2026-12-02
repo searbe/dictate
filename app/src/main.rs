@@ -86,6 +86,7 @@ fn main() -> glib::ExitCode {
             Some(Box::new(move |letter| refinements::letters(&data).contains(&letter.to_string()))),
         );
         dictate.set_keys(Arc::new(keys));
+        dictate.ports.keyboard.prepare();
     });
     app.run_with_args(&[] as &[&str])
 }

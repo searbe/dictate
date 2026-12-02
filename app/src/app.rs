@@ -759,13 +759,18 @@ impl App {
             page.changed();
         }
         self.copy(&d.text);
+        if !paste {
+            log!("app: copied, not pasted");
+        }
         let keyboard = self.ports.keyboard.clone();
         if paste && d.remote && self.remote.on_remote_screen() {
             // the other computer has no access to our clipboard paste, so type it; Synergy forwards the keys
             let text = d.text.clone();
+            log!("app: typing it on the other computer");
             std::thread::spawn(move || keyboard.type_text(&text));
         } else if paste {
             let terminal = TERMINALS.iter().any(|terminal| d.class.to_lowercase().contains(terminal));
+            log!("app: pasting into {:?}{}, in {delay} ms", d.class, if terminal { " (a terminal: Ctrl+Shift+V)" } else { "" });
             glib::timeout_add_local_once(Duration::from_millis(delay), move || keyboard.paste(terminal));
         }
     }
