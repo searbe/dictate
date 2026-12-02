@@ -240,6 +240,7 @@ impl App {
             glib::ControlFlow::Continue
         });
 
+        watch_for_stalls();
         // Claude Code asking for transcripts (the /meeting-notes skill): refused unless it's turned on in Settings
         *app.sharing.borrow_mut() = share_window::serve(&app);
         *app.tray.borrow_mut() = tray::Tray::start(
@@ -1115,4 +1116,32 @@ impl waiting::Saved for SavedCalls {
         }
         let _ = &self.folders;
     }
+}
+
+/// Say so in the log when the GTK thread stops answering (its windows are frozen meanwhile), and for how long:
+/// asked every tenth of a second to note the time, from a thread of its own.
+fn watch_for_stalls() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const SLOW: u64 = 400; // ms without an answer that's worth a line
+    let began = std::time::Instant::now();
+    let answered = Arc::new(AtomicU64::new(0));
+    std::thread::Builder::new()
+        .name("stalls".into())
+        .spawn(move || {
+            let mut said = false;
+            loop {
+                let noting = answered.clone();
+                glib::MainContext::default().invoke(move || noting.store(began.elapsed().as_millis() as u64, Ordering::Relaxed));
+                std::thread::sleep(Duration::from_millis(100));
+                let silent = (began.elapsed().as_millis() as u64).saturating_sub(answered.load(Ordering::Relaxed));
+                if silent >= SLOW && !said {
+                    said = true;
+                    dictate_core::log!("app: not answering (its windows are frozen): {silent} ms so far");
+                } else if silent < SLOW && said {
+                    said = false;
+                    dictate_core::log!("app: answering again");
+                }
+            }
+        })
+        .ok();
 }

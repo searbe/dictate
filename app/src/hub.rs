@@ -66,6 +66,7 @@ pub struct Hub {
     page: RefCell<String>,
     compact: Cell<bool>,
     closed: Cell<bool>,
+    resizing: Cell<Option<(u32, std::time::Instant)>>, // size changes not yet logged: how many, since when
 }
 
 impl Hub {
@@ -129,6 +130,7 @@ impl Hub {
             pages: RefCell::new(HashMap::new()),
             page: RefCell::new(String::new()),
             compact: Cell::new(false),
+            resizing: Cell::new(None),
             closed: Cell::new(false),
         });
         let chosen = Rc::downgrade(&hub);
@@ -154,8 +156,11 @@ impl Hub {
         hub.win.connect_default_width_notify(move |win| {
             if let Some(hub) = fitted.upgrade() {
                 hub.fit(win.default_width());
+                hub.resized();
             }
         });
+        let resized = Rc::downgrade(&hub);
+        hub.win.connect_default_height_notify(move |_| drop(resized.upgrade().map(|hub| hub.resized())));
         hub
     }
 
@@ -180,6 +185,24 @@ impl Hub {
             }
         }));
         false
+    }
+
+    /// Its size changed: said in the log once it's stopped changing for half a second, with how many times it
+    /// changed and over how long (a resize by the edge that goes wrong shows here).
+    fn resized(self: &Rc<Self>) {
+        let (count, since) = self.resizing.get().unwrap_or((0, std::time::Instant::now()));
+        let turn = count + 1;
+        self.resizing.set(Some((turn, since)));
+        let hub = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+            let Some(hub) = hub.upgrade() else { return };
+            if let Some((count, since)) = hub.resizing.get().filter(|(count, _)| *count == turn) {
+                hub.resizing.set(None);
+                let (width, height) = (hub.win.default_width(), hub.win.default_height());
+                let took = since.elapsed().as_millis().saturating_sub(500);
+                dictate_core::log!("window: resized to {width}x{height} ({count} changes over {took} ms)");
+            }
+        });
     }
 
     /// Collapse the sidebar to its icons in a narrow window, and back in a wide one.

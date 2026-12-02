@@ -443,13 +443,18 @@ impl Transcripts {
 
         // the dividers
         let me = Rc::downgrade(self);
-        self.inner.add_tick_callback(move |inner, _| match me.upgrade() {
-            Some(page) if inner.width() > 0 => {
-                page.place_rail(inner.width());
-                glib::ControlFlow::Break
-            }
-            Some(_) => glib::ControlFlow::Continue,
-            None => glib::ControlFlow::Break,
+        // (placed with the first frame after it's shown. Not asked every frame until then: a page built and not
+        // yet shown kept the window drawing frames without end)
+        self.inner.connect_map(move |inner| {
+            let me = me.clone();
+            inner.add_tick_callback(move |inner, _| match me.upgrade() {
+                Some(page) if inner.width() > 0 => {
+                    page.place_rail(inner.width());
+                    glib::ControlFlow::Break
+                }
+                Some(_) if inner.is_mapped() => glib::ControlFlow::Continue,
+                _ => glib::ControlFlow::Break,
+            });
         });
         for paned in [&self.outer, &self.inner] {
             paned.connect_position_notify(on!(|page, _| page.dragged()));

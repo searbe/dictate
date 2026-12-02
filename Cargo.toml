@@ -4,4 +4,4 @@ members = ["core", "app"]
 
 [profile.release]
 lto = "thin"
-strip = true
+strip = "debuginfo" # (names kept: a log or a profile of the running app can say where it is)
