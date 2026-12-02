@@ -169,3 +169,28 @@ def test_a_dictations_actions_show_when_it_is_hovered(start):
         assert app.send("has_icon", label=action, window_title="Dictations")["shown"]
         assert app.send("opacity", label=action, window_title="Dictations", hover=False)["opacity"] == 0
         assert app.send("opacity", label=action, window_title="Dictations", hover=True)["opacity"] == 1
+
+
+def test_thousands_of_dictations_are_shown_as_they_are_scrolled_to_and_all_can_be_searched(start):
+    """(With a row for every one, each frame the window drew took half a second: resizing it froze it.)"""
+    from datetime import datetime, timedelta
+    began = datetime(2026, 1, 1, 9, 0)
+    said = [{"t": (began + timedelta(minutes=7 * n)).isoformat(timespec="seconds"), "cleanup": False,
+             "text": f"Note number {n} for later."} for n in range(3000)]
+    app = open_dictations(start, *said)
+    notes = lambda: [text for text in app.read("Dictations") if text.startswith("Note number")]
+
+    time.sleep(1)
+    first = notes()
+    assert first[0] == "Note number 2999 for later." and len(first) < 200  # the newest, and not all of them
+
+    app.send("scroll_list", window_title="Dictations")
+    eventually(lambda: len(first) < len(notes()) < 400)  # more, on reaching the end of those
+    assert notes()[:len(first)] == first  # (after them)
+
+    app.send("fill", name="Search", text="number 17 ", window_title="Dictations")  # (one of the oldest)
+    eventually(lambda: "Note number 17 for later." in notes())
+
+    app.click("Clear all…", window="Dictations")
+    app.wait_window(None)
+    assert "Delete all 3000 dictations and their recordings?" in app.read(None)

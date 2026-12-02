@@ -19,7 +19,8 @@ use crate::huds;
 
 const EMPTY: &str = "Nothing dictated yet";
 const FIRST: usize = 40; // rows shown at once,
-const BATCH: usize = 60; // then added a batch at a time while idle
+const BATCH: usize = 40; // then a batch more each time the list is scrolled to within NEAR of its end
+const NEAR: f64 = 1200.0; // px
 
 /// The day a dictation was made, as its group's heading says it.
 fn day(when: NaiveDateTime, today: NaiveDate) -> String {
@@ -133,6 +134,7 @@ fn drawn(icon: &str, colour: &str) -> Option<gdk::Texture> {
 /// One dictation in the list.
 struct Row {
     line: String, // as it is in the file
+    order: usize, // its place in the list: 0 is the newest
     text: String,
     day: String,
     audio: Option<PathBuf>,
@@ -164,7 +166,9 @@ pub struct Dictations {
     list: gtk::ListBox,
     stack: gtk::Stack,
     rows: RefCell<HashMap<gtk::ListBoxRow, Rc<Row>>>,
-    pending: RefCell<Vec<String>>,           // the entries still to be added, newest first
+    pending: RefCell<Vec<(usize, String)>>,  // the entries not shown yet, newest first, each with its place in the list
+    scroll: gtk::ScrolledWindow,
+    filling: Cell<bool>,                     // more rows are about to be added (asked once, not at every scroll)
     loads: Cell<u32>,                        // how many times it's been loaded (a batch of an earlier load isn't added)
     stamp: Cell<Option<Option<SystemTime>>>, // history::changed() when it was last loaded
 }
@@ -187,7 +191,8 @@ impl Dictations {
         inner.set_margin_bottom(16);
         inner.append(&list);
         let stack = gtk::Stack::new();
-        stack.add_named(&d::scrolled(&inner, false), Some("list"));
+        let scroll = d::scrolled(&inner, false);
+        stack.add_named(&scroll, Some("list"));
         stack.add_named(&empty, Some("empty"));
         stack.set_vexpand(true);
 
@@ -207,6 +212,8 @@ impl Dictations {
                 stack,
                 rows: RefCell::new(HashMap::new()),
                 pending: RefCell::new(Vec::new()),
+                scroll,
+                filling: Cell::new(false),
                 loads: Cell::new(0),
                 stamp: Cell::new(None),
             }
@@ -218,6 +225,19 @@ impl Dictations {
             let wanted = page.search.text().to_lowercase();
             wanted.is_empty() || page.rows.borrow().get(row).is_some_and(|shown| shown.text.to_lowercase().contains(&wanted))
         });
+        // (rows are added as they're wanted, not in order: a search brings older ones in before those between)
+        let ordered = Rc::downgrade(&page);
+        page.list.set_sort_func(move |a, b| {
+            let Some(page) = ordered.upgrade() else { return gtk::Ordering::Equal };
+            let rows = page.rows.borrow();
+            rows.get(a).map(|row| row.order).cmp(&rows.get(b).map(|row| row.order)).into()
+        });
+        let adj = page.scroll.vadjustment();
+        for scrolled in [true, false] {
+            let wanting = Rc::downgrade(&page);
+            let near_end = move |_: &gtk::Adjustment| drop(wanting.upgrade().map(|page| page.fill()));
+            if scrolled { adj.connect_value_changed(near_end) } else { adj.connect_changed(near_end) };
+        }
         let headed = Rc::downgrade(&page);
         page.list.set_header_func(move |row, before| {
             let Some(page) = headed.upgrade() else { return };
@@ -236,6 +256,7 @@ impl Dictations {
             if let Some(page) = searched.upgrade() {
                 page.list.invalidate_filter();
                 page.list.invalidate_headers();
+                page.fill(); // (those that match, of the ones not shown yet)
             }
         });
         page.search.connect_icon_release(|search, which| {
@@ -270,8 +291,8 @@ impl Dictations {
         }
     }
 
-    /// The newest entries at once, the rest a batch at a time (hundreds of rows of wrapped text take a second
-    /// to lay out).
+    /// The newest entries at once; older ones as the list is scrolled towards them (fill). Never all of them:
+    /// with a few thousand rows, every frame the window drew took half a second (it was frozen while resized).
     fn load(&self) {
         self.stamp.set(Some(history::changed(&self.app.data)));
         let old: Vec<gtk::ListBoxRow> = self.rows.borrow_mut().drain().map(|(row, _)| row).collect();
@@ -280,37 +301,63 @@ impl Dictations {
         }
         let mut lines = history::lines(&self.app.data);
         lines.reverse();
-        *self.pending.borrow_mut() = lines;
+        *self.pending.borrow_mut() = lines.into_iter().enumerate().collect();
         self.loads.set(self.loads.get() + 1);
         self.more(FIRST);
-        if !self.pending.borrow().is_empty() {
-            let (me, load) = (self.me.clone(), self.loads.get());
-            glib::idle_add_local(move || match me.upgrade() {
-                Some(page) if page.loads.get() == load && page.more(BATCH) => glib::ControlFlow::Continue,
-                _ => glib::ControlFlow::Break,
-            });
-        }
     }
 
-    /// Add the next n entries; returns whether there are more to add (so the idle carries on).
-    fn more(&self, n: usize) -> bool {
-        let batch: Vec<String> = {
-            let mut pending = self.pending.borrow_mut();
-            let n = n.min(pending.len());
-            pending.drain(..n).collect()
-        };
-        let today = Local::now().date_naive();
-        for line in batch {
-            if let Some(it) = entry(&line) {
-                self.add(it, line, today);
+    /// Add more rows if the list is within NEAR of its end (or doesn't fill its room yet), once things are idle;
+    /// and again after that, until it isn't or there are no more.
+    fn fill(&self) {
+        let adj = self.scroll.vadjustment();
+        let near_end = adj.value() + adj.page_size() >= adj.upper() - NEAR;
+        if !near_end || self.pending.borrow().is_empty() || self.closed() || self.filling.replace(true) {
+            return;
+        }
+        let me = self.me.clone();
+        glib::idle_add_local_once(move || {
+            let Some(page) = me.upgrade() else { return };
+            page.filling.set(false);
+            let adj = page.scroll.vadjustment();
+            if adj.value() + adj.page_size() >= adj.upper() - NEAR && page.more(BATCH) > 0 {
+                // (asked again when the list has grown: the adjustment says so; and in case it didn't grow:)
+                let again = page.me.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(50), move || drop(again.upgrade().map(|page| page.fill())));
             }
+        });
+    }
+
+    /// Add the next n entries not shown yet (while searching: the next n that match); returns how many it added.
+    fn more(&self, n: usize) -> usize {
+        let wanted = self.search.text().to_lowercase();
+        let mut batch: Vec<(usize, String, Entry)> = Vec::new();
+        {
+            let mut pending = self.pending.borrow_mut();
+            let mut kept = Vec::with_capacity(pending.len());
+            for (order, line) in pending.drain(..) {
+                if batch.len() >= n {
+                    kept.push((order, line));
+                    continue;
+                }
+                match entry(&line) {
+                    Some(it) if wanted.is_empty() || it.text.to_lowercase().contains(&wanted) => batch.push((order, line, it)),
+                    Some(_) => kept.push((order, line)),
+                    None => {} // (not a dictation: never shown)
+                }
+            }
+            *pending = kept;
+        }
+        let (today, added) = (Local::now().date_naive(), batch.len());
+        for (order, line, it) in batch {
+            self.add(it, line, order, today);
         }
         self.refresh_empty();
-        !self.pending.borrow().is_empty() && !self.closed()
+        added
     }
 
     fn refresh_empty(&self) {
-        self.stack.set_visible_child_name(if self.rows.borrow().is_empty() { "empty" } else { "list" });
+        let none = self.rows.borrow().is_empty() && self.pending.borrow().is_empty();
+        self.stack.set_visible_child_name(if none { "empty" } else { "list" });
     }
 
     /// What a button of a row does: act(the page, its row), if both are still there.
@@ -323,7 +370,7 @@ impl Dictations {
         }
     }
 
-    fn add(&self, it: Entry, line: String, today: NaiveDate) {
+    fn add(&self, it: Entry, line: String, order: usize, today: NaiveDate) {
         let row = gtk::ListBoxRow::builder().activatable(false).build();
         let item = d::classes(gtk::Box::new(gtk::Orientation::Horizontal, 12), &["row-item"]);
         let words = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -377,6 +424,7 @@ impl Dictations {
 
         let shown = Rc::new(Row {
             line,
+            order,
             day: day(it.when, today),
             audio: it.audio.as_ref().map(|name| history::audio(&self.app.data).join(name)),
             text: it.text,
@@ -461,10 +509,12 @@ impl Dictations {
         self.rows.borrow_mut().remove(row);
         self.stamp.set(Some(history::changed(&self.app.data)));
         self.refresh_empty();
+        self.fill(); // (older ones move up into its room)
     }
 
     fn clear(&self) {
-        let n = self.rows.borrow().len();
+        // (all of them: those not scrolled to yet too)
+        let n = self.rows.borrow().len() + self.pending.borrow().iter().filter(|(_, line)| entry(line).is_some()).count();
         let Some(hub) = self.hub.upgrade().filter(|_| n > 0) else { return };
         let me = self.me.clone();
         huds::confirm(&hub.win, &format!("Delete all {n} dictations and their recordings?"), "This can't be undone.", "Delete all", move |yes| {
