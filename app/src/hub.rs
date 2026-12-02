@@ -201,6 +201,15 @@ impl Hub {
                 let (width, height) = (hub.win.default_width(), hub.win.default_height());
                 let took = since.elapsed().as_millis().saturating_sub(500);
                 dictate_core::log!("window: resized to {width}x{height} ({count} changes over {took} ms)");
+                // Resized by its edge with the mouse, the pointer kept the resize arrow afterwards, all over the
+                // window: the window manager does the resizing, and we never see the button let go. So its shape
+                // is set afresh (moved over an edge or over text again, it gets theirs as usual).
+                let Some(surface) = hub.win.surface() else { return };
+                let Some(arrow) = gtk::gdk::Cursor::from_name("default", None) else { return };
+                if let Some(pointer) = surface.display().default_seat().and_then(|seat| seat.pointer()) {
+                    surface.set_device_cursor(&pointer, &arrow);
+                }
+                surface.set_cursor(Some(&arrow));
             }
         });
     }
