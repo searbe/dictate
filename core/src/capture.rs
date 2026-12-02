@@ -583,14 +583,14 @@ mod tests {
     fn run_at_startup_adds_a_login_entry_that_starts_dictate_and_removes_it_again() {
         let home = folder("autostart");
         let entry = home.join(".config/autostart/dictate.desktop");
-        let (program, icon) = (Path::new("/opt/dictate/target/release/dictate"), Path::new("/opt/dictate/dictate/icon.png"));
+        let (program, icon) = (Path::new("/opt/dictate/target/release/dictate"), Path::new("/opt/dictate/app/icon.png"));
 
         set_autostart_at(&entry, true, program, icon).unwrap();
 
         let text = std::fs::read_to_string(&entry).unwrap();
         let line = |start: &str| text.lines().find_map(|line| line.strip_prefix(start)).unwrap().to_string();
         assert_eq!(line("Exec="), "\"/opt/dictate/target/release/dictate\"");
-        assert_eq!(line("Icon="), "/opt/dictate/dictate/icon.png"); // Dictate's own icon
+        assert_eq!(line("Icon="), "/opt/dictate/app/icon.png"); // Dictate's own icon
         assert_eq!(line("StartupWMClass="), "dictate"); // (its windows' class: for the desktop's icon and name)
         assert!(text.starts_with("[Desktop Entry]\nType=Application\nName=Dictate\n"));
 

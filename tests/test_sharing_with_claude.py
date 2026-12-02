@@ -3,6 +3,7 @@ Dictate asks which transcripts to give it, if any, and of each its summary, topi
 until it's turned on in Settings; refused unless you choose; only summaries of those that mention it ticked to begin
 with. Settings also installs the skill and blocks
 Claude Code from reading Dictate's files itself (a deny rule in ~/.claude/settings.json)."""
+import hashlib
 import json
 import os
 import stat
@@ -10,9 +11,9 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 from conftest import ROOT, needs_session
-from dictate import sharing
 from harness.client import eventually
 
 pytestmark = needs_session
@@ -294,7 +295,8 @@ def test_without_dictate_running_it_says_so(start):
 def test_only_you_can_connect(start):
     app = opened(start)
 
-    path = sharing.address(app.data)
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/dictate-{os.getuid()}")  # (per data folder)
+    path = runtime / f"dictate-{hashlib.sha1(str(Path(app.data).resolve()).encode()).hexdigest()[:10]}.sock"
 
     assert stat.S_ISSOCK(path.stat().st_mode) and stat.S_IMODE(path.stat().st_mode) == 0o600  # (and it checks who)
 

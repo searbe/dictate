@@ -1,7 +1,7 @@
 # macOS and Windows
 
 What the Python version did on macOS and Windows, kept so they can be added back to the Rust version.
-The code is at commit `dfe81d8` on `main`, the last one with both: mostly `dictate/osio.py`.
+The code is at the tag `python-final` (commit `dfe81d8`), the last one with both: mostly `dictate/osio.py`.
 
 Both were written but never tested: the docs called them "untested", and every platform-conditional
 test was skipped off Linux.

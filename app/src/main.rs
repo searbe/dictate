@@ -46,6 +46,9 @@ fn main() -> glib::ExitCode {
     // keyboard (it runs `steam steam://open/keyboard`): GTK's plain one doesn't.
     unsafe { std::env::set_var("GTK_IM_MODULE", "gtk-im-context-simple") };
     let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|arg| arg == "--record") {
+        return record(&args[at + 1..]);
+    }
     let light = args.iter().any(|arg| arg == "--light");
     let once = args.iter().any(|arg| arg == "--once");
     let gallery = args.iter().position(|arg| arg == "--gallery").and_then(|at| args.get(at + 1)).map(PathBuf::from);
@@ -85,6 +88,54 @@ fn main() -> glib::ExitCode {
         dictate.set_keys(Arc::new(keys));
     });
     app.run_with_args(&[] as &[&str])
+}
+
+/// `--record <out.ogg> <seconds> [busy]`: record as a call is recorded (pw-record, whichever is first on the
+/// path: the tests put a stand-in there), for that long, and say what came of it: the seconds passed on, the
+/// seconds that never arrived, how many times that was said, and whether the recorder stopped by itself.
+/// busy: nothing is read for the first second. No window, no display.
+fn record(args: &[String]) -> glib::ExitCode {
+    use dictate_core::{capture, record};
+    use std::sync::Mutex;
+    let (Some(out), Some(seconds)) = (args.first(), args.get(1).and_then(|s| s.parse::<f64>().ok())) else {
+        eprintln!("usage: dictate --record <out.ogg> <seconds> [busy]");
+        return glib::ExitCode::FAILURE;
+    };
+    let busy = args.get(2).is_some_and(|arg| arg == "busy");
+    let heard = Arc::new(Mutex::new((0usize, 0.0f64, 0usize, false, busy)));
+    let told = heard.clone();
+    let recording = record::start(record::Settings {
+        program: capture::Capture::microphone(None, false).program(),
+        path: out.clone(),
+        ear: None,
+        chunks: true,
+        call: None,
+        events: Box::new(move |event| {
+            let wait = std::mem::take(&mut told.lock().unwrap().4);
+            if wait {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            let mut heard = told.lock().unwrap();
+            match event {
+                record::Event::Audio(samples) => heard.0 += samples.len(),
+                record::Event::Lost(seconds) => (heard.1, heard.2) = (heard.1 + seconds, heard.2 + 1),
+                record::Event::Gone => heard.3 = true,
+                record::Event::Sound => {}
+            }
+        }),
+    });
+    let recording = match recording {
+        Ok(recording) => recording,
+        Err(err) => {
+            eprintln!("can't record: {err}");
+            return glib::ExitCode::FAILURE;
+        }
+    };
+    std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
+    recording.stop();
+    let heard = heard.lock().unwrap();
+    println!("{} {} {} {}", heard.0, heard.1, heard.2, heard.3);
+    glib::ExitCode::SUCCESS
 }
 
 /// `--shot <page> <out.png>`: the app, started on the data in $DICTATE_DATA (with no hotkey, and no speech model

@@ -1,4 +1,4 @@
-<img src="dictate/icon.png" width="72" align="right" alt="">
+<img src="app/icon.png" width="72" align="right" alt="">
 
 # Dictate
 
@@ -18,13 +18,13 @@ On Linux (SteamOS / KDE Plasma, or Ubuntu 24.04+):
 git clone https://github.com/searbe/dictate.git
 cd dictate
 ./setup.sh
-python dictate.py
+target/release/dictate
 ```
 
-Setup downloads the models (about 12 GB) into this folder, and everything stays in it: delete the folder and
-Dictate is gone. Setup also adds Dictate to the Start menu. Tick **Run at startup** in its menu to have it there
-every time you log in. Windows and macOS setups are included but untested; see
-[the technical details](docs/TECHNICAL.md) for those, and for the recommended hardware.
+Setup downloads the models (about 12 GB) into this folder and builds Dictate there (one program, written in
+Rust). Everything stays in the folder: delete it and Dictate is gone. Setup also adds Dictate to the Start menu.
+Tick **Run at startup** in its menu to have it there every time you log in. Dictate is Linux only; see
+[the technical details](docs/TECHNICAL.md) for the recommended hardware.
 
 ## Automatic cleanup and refinement
 
@@ -124,7 +124,7 @@ text is typed there instead.
 
 ## More
 
-- [The technical details](docs/TECHNICAL.md): how it works, hardware, setup on each platform, the code, your data.
+- [The technical details](docs/TECHNICAL.md): how it works, hardware, setup, the code, your data.
 - [Testing](docs/TESTING.md) and [the design system](docs/design/DESIGN.md), for changing it.
 
 MIT licensed: see [LICENSE](LICENSE). The models it downloads have their own licenses, listed in

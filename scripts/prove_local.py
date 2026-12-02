@@ -118,14 +118,15 @@ def inside(live, work):
               "   When you're done, choose Quit from Dictate's menu.\n")
         kept = Path(os.environ.get("DICTATE_DATA") or ROOT / "data") / "dictations.jsonl"
         before = len(kept.read_text().splitlines()) if kept.exists() else 0
-        ran = subprocess.run([*strace, PYTHON, str(ROOT / "dictate.py")], cwd=ROOT)
+        ran = subprocess.run([*strace, str(ROOT / "target/release/dictate")], cwd=ROOT)
         dictations = (len(kept.read_text().splitlines()) if kept.exists() else 0) - before
         worked = ran.returncode == 0 and dictations > 0
         print(f"   Dictate exited ({'normally' if ran.returncode == 0 else f'code {ran.returncode}'}) "
               f"after {dictations} dictation{'s' * (dictations != 1)}.")
         if not dictations:
             print("   (Nothing was dictated, so this run shows only what Dictate does while idle.)")
-        marker, done = "dictate.py", (f"Your Dictate handled {dictations} dictation{'s' * (dictations != 1)} "
+        marker = "target/release/dictate"
+        done = (f"Your Dictate handled {dictations} dictation{'s' * (dictations != 1)} "
                                       "with your own keyboard and microphone")
     else:
         print("\n2. Dictating inside it: real speech model, real llama-server and refinement model")
@@ -139,7 +140,7 @@ def inside(live, work):
         print(f"   A sample recording was transcribed, cleaned up and refined: {'yes' if worked else 'NO'} ({summary})")
         if not worked:
             print(ran.stdout[-3000:])
-        marker, done = "tests/harness/app.py", "Dictate transcribed and refined speech with the real models"
+        marker, done = "target/release/dictate", "Dictate transcribed and refined speech with the real models"
     return report(trace, marker, worked, done)
 
 

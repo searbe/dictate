@@ -1,5 +1,5 @@
-//! Dictate's engine: recording, speech-to-text, voices, the transcript of a call, the language model. Used by
-//! dictate-core (main.rs: the program the Python app talks to) and by the app itself (app/).
+//! Dictate's engine: everything but its windows (app/). Recording, speech-to-text, voices, the transcript of a
+//! call, the language model, the hotkey and pasting, the desktop.
 /// A line in the log (our error output: the journal), e.g. "14:02:07.315 app: quitting: Quit chosen from the
 /// menu". Written whole: in pieces, as eprintln! writes it, it lands in the middle of a line another part of
 /// Dictate is writing.
@@ -38,7 +38,6 @@ pub mod paste;
 pub mod paths;
 pub mod playback;
 pub mod prompts;
-pub mod proto;
 pub mod record;
 pub mod refine;
 pub mod remembered;

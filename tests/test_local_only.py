@@ -19,7 +19,7 @@ SAID = "ask not what your country can do for you"
 
 
 def test_a_real_dictation_is_transcribed_and_refined_on_this_computer(start, tmp_path):
-    from dictate.refinements import CLEANUP
+    CLEANUP = (ROOT / "core/prompts/cleanup.txt").read_text()
     shout = {"name": "Shout", "key": "s", "apps": "",
              "prompt": "Rewrite the message in CAPITAL LETTERS. Change nothing else."}  # unmistakably the model's work
     app = start(refinements=[shout], cleanup=CLEANUP, llama=LLAMA,

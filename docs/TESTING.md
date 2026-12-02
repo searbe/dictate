@@ -9,8 +9,9 @@ There are two kinds of testing:
 ## Running the automated tests
 
 ```sh
-.venv/bin/pip install --group dev   # once: installs pytest and ruff
-python scripts/test.py              # everything (about 3 min); add pytest options, e.g. -k dictations, -x
+python3 -m venv --system-site-packages .venv && .venv/bin/pip install --group dev   # once
+./cargo.sh build --release          # the tests run target/release/dictate
+.venv/bin/python scripts/test.py    # everything (about 6 min); add pytest options, e.g. -k dictations, -x
 ```
 
 `scripts/test.py` gives the tests their own invisible desktop and D-Bus: a headless KWin with XWayland on KDE
@@ -26,16 +27,22 @@ They test **behaviour**: what a user does and what they see, never how the code 
 code is reorganised and the behaviour stays the same, no test should need changing. If a test breaks, a user
 would notice something different.
 
-`tests/harness/app.py` runs the **real app** in its own process, swapping only what touches hardware:
+The tests start the **real app** (`target/release/dictate`) in its own process with `DICTATE_TEST` set. It then
+swaps only what touches hardware (`app/src/harness/`, through the traits in `app/src/ports.rs`):
 
 | Swapped | For | Why |
 |---|---|---|
-| Keyboard (`osio.Hotkey`) | the real Ctrl+Win state machine, fed by the test | no real key presses |
-| Microphone (`osio.Recorder`) | a silent WAV file | no microphone |
-| Speech model (`stt`) | returns what the test "said" | fast; tested on its own with the real model |
-| Virtual keyboard (`osio.Paster`) | records what would be pasted or typed | no keys pressed into your apps |
-| Speaker (`osio.Player`) | records what would play | silence |
+| Keyboard (`hotkey`) | the real Ctrl+Win state machine, fed by the test | no real key presses |
+| Microphone and speakers (`capture`, `session::Sources`) | recordings that hear what the test "says" | no microphone |
+| Speech model | returns what the test "said" | fast; tested on its own with the real model |
+| Virtual keyboard (`paste`) | records what would be pasted or typed | no keys pressed into your apps |
+| Speaker (`playback`) | records what would play | silence |
+| Desktop notifications | recorded | none on your desktop |
 | `llama-server` | `tests/harness/fake_llama.py`: same command line and HTTP API, answers by rules | deterministic answers |
+
+Underneath, each engine module has its own unit tests in Rust, in the same file (`./cargo.sh test --release`),
+and `dictate --record` records through the real recording code with a stand-in `pw-record`
+(`tests/test_running_dictate.py`).
 
 Everything else is real: the GTK windows and menus, the clipboard, D-Bus, the KWin script (on a real headless
 KWin), the tray protocol, the files in the data folder, starting and stopping llama-server as a process.
@@ -89,8 +96,6 @@ the key was pressed`, `refine: loading … on gpu|cpu`, `refine: output rejected
 The tests check that the model is *asked* the right thing and that bad answers are *caught*; whether a real
 model's answers are good can only be judged by reading them. After changing a prompt, a refinement or the model:
 
-- `python scripts/bench.py` runs every `models/*.gguf` over tricky cases and your recent dictations. Compare
-  the outputs, timings and `<<rejected>>` markers.
 - Dictate these and check the result:
 
 | Say (into…) | Expect |
@@ -165,11 +170,9 @@ The automated tests run Dictate's KWin script on a headless KWin; check it on yo
   until it's replaced by the whole stretch transcribed. Interjections ("yeah", "no") and a quick reply in the
   middle of someone's turn go to the person who said them. With the call on speakers (no headphones), nothing
   the speakers said turns up as yours, and what you say over them does.
-- After changing `stt.py`, `voices.py`, `echo.py` or `transcript.py`, replay a recorded call (one whose
-  recordings are still kept) with `python scripts/replay_call.py "data/transcripts/<stem>"` and read who was
-  given what, and whether anything the speakers said turned up as "Me".
-- After changing `voices.py`, run `python scripts/bench_voices.py LibriSpeech/dev-clean` (download it from
-  openslr.org/12) and compare with the last run: speaking time labelled right 98.6% / 94.3% (with pauses, full
+- The Python version's `scripts/replay_call.py` and `scripts/bench_voices.py` (tag `python-final`) were not
+  carried over. `bench_voices.py` on LibriSpeech/dev-clean (
+openslr.org/12) and compare with the last run: speaking time labelled right 98.6% / 94.3% (with pauses, full
   quality / phone), 89.8% / 81.5% (quick replies); the right number of people in 83% / 75% and 75% / 67% of
   conversations. With `--by-word` (as transcripts do, once two voices are known; slower, as it transcribes too):
   97.5% / 93.8%, 89.3% / 80.3%; 83% / 79% and 75% / 62%. These are a little lower because the benchmark's
@@ -185,8 +188,8 @@ The automated tests run Dictate's KWin script on a headless KWin; check it on yo
 - Topics, on a real call: the first is listed within half a minute, and the list reads as what was discussed,
   in order, with the one being talked about marked "Now" within about half a minute of the subject changing
   (which topic, and who brought it up, can slip on a short reply or a quick change of subject). The
-  transcript's colours match. After changing `topics.py`'s prompt, use
-  `python scripts/bench_topics.py` on a few saved transcripts and read the results.
+  transcript's colours match. After changing the topics prompt (`core/prompts/topics.txt`),
+  read the topics of a few real calls.
 
 ### 8. The desktop shell
 
@@ -199,13 +202,10 @@ The automated tests run Dictate's KWin script on a headless KWin; check it on yo
   With animations off (System Settings → Animation speed → Instant), the capsule changes size without morphing.
 - Tick "Run at startup", log out and in: Dictate starts. Untick: it doesn't.
 
-### 9. Setup and other platforms (the automated desktop tests run on Linux only)
+### 9. Setup
 
 - Fresh clone on SteamOS and on Ubuntu 24.04: the setup script finishes and Dictate runs. Re-running it is
   quick and downloads nothing.
-- Windows 10/11 and macOS: run the setup script, then the whole checklist above. On macOS, grant the
-  permissions it asks for (Microphone, Input Monitoring, Accessibility, Screen Recording) and check per-app
-  refinements see window titles.
 - The download URLs in `scripts/fetch.py` still work (a fresh setup is the test).
 
 ## Known quirks

@@ -4,8 +4,9 @@ import json
 import wave
 from datetime import datetime
 
-from conftest import needs_session
 from test_gtk4_app import shot
+
+from conftest import needs_session
 
 pytestmark = needs_session
 

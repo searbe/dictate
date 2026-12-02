@@ -2,16 +2,8 @@
 name = "dictate-core"
 version = "0.1.0"
 edition = "2024"
-description = "Dictate's speech-to-text and voice models, as one program."
+description = "Dictate's engine: recording, speech-to-text, voices, transcripts, the language model."
 license = "MIT"
-
-[lib]
-name = "dictate_core"
-path = "src/lib.rs"
-
-[[bin]]
-name = "dictate-core"
-path = "src/main.rs"
 
 [dependencies]
 chrono = "0.4"

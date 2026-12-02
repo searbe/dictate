@@ -1,28 +1,8 @@
-[project]
-name = "dictate"
-version = "0.1.0"
-description = "Hold a hotkey to dictate: local speech-to-text, cleaned up and refined by a local LLM, pasted into any app."
-readme = "README.md"
-license = "MIT"
-requires-python = ">=3.12"
-# GTK's Python bindings (PyGObject, pycairo) aren't listed: the setup scripts take them from the system
-# (Linux, macOS) or from the GTK runtime's own wheels (Windows). Linux also takes evdev from the system.
-dependencies = [
-    "numpy",
-    "soundfile",
-    "pynput; sys_platform != 'linux'",
-    "sounddevice; sys_platform != 'linux'",
-]
-
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
-[tool.hatch.build.targets.wheel]
-packages = ["dictate"]
-
+# Python here is only the behaviour tests (tests/) and a few scripts: Dictate itself is Rust (core/, app/).
+# .venv: python3 -m venv --system-site-packages .venv && .venv/bin/pip install --group dev
+# (--system-site-packages: the tests' stand-in tray host uses the system's GTK bindings)
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "numpy", "soundfile"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -47,10 +27,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["dictate", "harness", "conftest"]
+known-first-party = ["harness", "conftest"]
 
 [tool.ruff.lint.per-file-ignores]
-# scripts and the test harness put the project on sys.path (and swap parts of the app) before importing it
 "scripts/*" = ["E402"]
-"docs/*" = ["E402"]
 "tests/*" = ["E402", "B008", "RUF015", "SIM114"]  # (and test doubles favour plain, explicit code)

@@ -1,8 +1,9 @@
 """The Settings page of the Rust app (app/src/pages/settings.rs), on settings as the Python app saves them."""
 import json
 
-from conftest import needs_session
 from test_gtk4_app import shot
+
+from conftest import needs_session
 
 pytestmark = needs_session
 

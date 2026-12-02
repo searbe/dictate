@@ -1,8 +1,9 @@
 """The Voices page of the Rust app (app/src/pages/voices.rs), on remembered voices as the Python app saves them."""
 import json
 
-from conftest import needs_session
 from test_gtk4_app import shot
+
+from conftest import needs_session
 
 pytestmark = needs_session
 

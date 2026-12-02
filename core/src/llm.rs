@@ -219,10 +219,10 @@ impl Server {
         match started.recv() {
             Ok(Ok(child)) => {
                 state.child = Some(child);
-                crate::log!("dictate-core: llm: loading {} on {mode}", model.rsplit('/').next().unwrap_or(model));
+                crate::log!("llm: loading {} on {mode}", model.rsplit('/').next().unwrap_or(model));
             }
             // refining is skipped (the transcript is used as it is) until this is fixed
-            Ok(Err(err)) => crate::log!("dictate-core: llm: can't start llama-server: {err}"),
+            Ok(Err(err)) => crate::log!("llm: can't start llama-server: {err}"),
             Err(_) => {}
         }
     }
@@ -264,7 +264,7 @@ impl Server {
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = child.wait();
-        crate::log!("dictate-core: llm: unloaded");
+        crate::log!("llm: unloaded");
     }
 
     /// If the smaller model is loaded on the CPU (the GPU was busy) and nothing is being refined: load the

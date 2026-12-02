@@ -264,7 +264,7 @@ def test_the_less_reliable_model_does_not_merge_topics(start, model):
 
 def test_what_was_said_since_is_sent_in_parts_when_it_does_not_all_fit(start, model):
     long = [f"Point {n}: " + " ".join(["budget"] * 30) for n in range(1, 5)]  # 32 words each
-    prompt = len((ROOT / "dictate/prompts/topics.txt").read_text().split())
+    prompt = len((ROOT / "core/prompts/topics.txt").read_text().split())
     room = prompt + 1200 + 64 + 20 + 2 * 33  # the prompt, the answer, the request around it, and two of them
     model.rules({"prompt": TOPICS, "op": "error"})  # (the model's busy: they pile up)
     app = start(refinements=[], env={"DICTATE_TEST_CONTEXT": str(room)})

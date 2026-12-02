@@ -4,11 +4,9 @@ import os
 import time
 from pathlib import Path
 
-import pytest
-
 from conftest import needs_session
 
-pytestmark = [needs_session, pytest.mark.skipif(os.environ.get("DICTATE_TEST_APP") != "rust", reason="the Rust app's")]
+pytestmark = needs_session
 CAPSULE = "Dictate capsule"
 
 

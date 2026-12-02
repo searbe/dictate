@@ -26,7 +26,7 @@ def test_the_app_starts_and_its_window_opens(tmp_path):
     shot(tmp_path, "dictations")
 
 
-@pytest.mark.skipif(not os.environ.get("DICTATE_TEST_REAL_START"), reason="listens to the real keyboards: only when asked")
+@pytest.mark.skipif(not os.environ.get("DICTATE_TEST_REAL_START"), reason="listens to the real keyboards")
 def test_it_starts_for_real_and_stops_cleanly(tmp_path):
     """Nothing stood in for: the real hotkey listener (it only listens), the real speech model loading, the tray,
     the focused-window script. Started beside the Dictate in use (on another lock port, with its own data), left

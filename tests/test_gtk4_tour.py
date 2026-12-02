@@ -4,14 +4,13 @@ import os
 import time
 from pathlib import Path
 
-import pytest
-
-from conftest import needs_session
-from harness.client import eventually, refinement
 from test_dictations_page import MONDAY, TUESDAY, past
 from test_topics import BUDGET, HIRING
 
-pytestmark = [needs_session, pytest.mark.skipif(os.environ.get("DICTATE_TEST_APP") != "rust", reason="the Rust app's")]
+from conftest import needs_session
+from harness.client import eventually, refinement
+
+pytestmark = needs_session
 
 
 def shot(app, folder, name, window):

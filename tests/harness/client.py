@@ -1,8 +1,7 @@
-"""The test's side of harness/app.py: starts Dictate in its own process and talks to it like a user would."""
+"""The test's side of app/src/harness: starts Dictate in its own process and talks to it like a user would."""
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -14,11 +13,9 @@ class Dictate:
     def __init__(self, home, data, llama, env=None):
         self.home, self.data, self.events, self.logs, self.next_id, self.ended = home, data, [], [], 0, False
         self.changed = threading.Condition()
-        # the Python app with the hardware stood in for (app.py), or, with DICTATE_TEST_APP=rust, the Rust one,
-        # which stands in for it itself (app/src/harness): the same tests say what either does
-        rust = os.environ.get("DICTATE_TEST_APP") == "rust"
+        # ($DICTATE_TEST: the app stands in for the hardware itself, and takes the tests' commands)
         root = HERE.parents[1]
-        program = [str(root / "target/release/dictate")] if rust else [sys.executable, str(HERE / "app.py")]
+        program = [str(root / "target/release/dictate")]
         self.proc = subprocess.Popen(program, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                      env={**os.environ, "HOME": str(home), "DICTATE_DATA": str(data),
@@ -131,7 +128,8 @@ class Dictate:
         deadline = time.monotonic() + timeout
         while not self._open(title):
             if time.monotonic() > deadline:
-                why = "\n".join(line for line in self.logs[-40:] if "Gtk-" not in line and "atspi" not in line and line.strip())
+                noise = ("Gtk-", "atspi")
+                why = "\n".join(line for line in self.logs[-40:] if line.strip() and not any(n in line for n in noise))
                 raise AssertionError(f"window {title!r} never opened; open: {self.send('windows')['titles']}\n"
                                      f"events: {self.events[-12:]}\nlog:\n{why}")
             time.sleep(0.1)

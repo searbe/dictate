@@ -19,7 +19,7 @@ type Shown = Mutex<HashMap<u32, OnAction>>; // notification id: on_action, for t
 
 /// Dictate's own icon, shown beside each notification.
 pub fn icon() -> PathBuf {
-    crate::paths::root().join("dictate/icon.png")
+    crate::paths::root().join("app/icon.png")
 }
 
 /// A notification, as the service is asked to show it.

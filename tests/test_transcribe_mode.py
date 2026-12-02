@@ -360,11 +360,19 @@ def test_a_stretch_cut_between_voices_loses_no_words_with_the_real_models(start,
 @needs_models
 @pytest.mark.models
 def test_the_speakers_echoing_into_the_microphone_are_not_you_with_the_real_models(start, tmp_path):
-    """Without headphones: the microphone hears them through the speakers (here, a made-up room: see
-    test_echo.py), then you say the same once they've stopped."""
+    """Without headphones: the microphone hears them through the speakers (here, a made-up room: their sound a
+    moment later, quieter, duller and ringing on), then you say the same once they've stopped."""
     import numpy as np
     import soundfile
-    from test_echo import room
+
+    def room(sound, delay=0.06):
+        out = np.zeros(len(sound) + 8000, np.float32)
+        for after, loud in ((delay, 0.4), (delay + 0.015, 0.2), (delay + 0.05, 0.1), (delay + 0.12, 0.05)):
+            at = int(after * 16000)
+            out[at:at + len(sound)] += loud * sound
+        out = np.convolve(out, np.ones(4) / 4, "same")  # a room dulls it
+        return (out + np.random.default_rng(1).normal(0, 0.001, len(out))).astype(np.float32)
+
     them = soundfile.read(str(sample_speech(tmp_path / "speech.wav")), dtype="float32")[0]
     gap = np.zeros(16000 * 3, np.float32)
     speakers, mic = tmp_path / "speakers.wav", tmp_path / "mic.wav"
