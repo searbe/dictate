@@ -10,6 +10,7 @@ use crate::menu::{Entry, Kind};
 pub const SIZES: [i32; 2] = [22, 44]; // px the icon is drawn at (the panel's, and twice that)
 
 /// A menu entry, as the tray needs it: nothing in it belongs to the GTK thread.
+#[derive(Clone, PartialEq)]
 pub enum Item {
     Action(String),
     Check(String, bool),
@@ -33,7 +34,7 @@ pub fn items(entries: &[Entry]) -> Vec<Item> {
 
 /// What the tray shows: the icon at each of SIZES (ARGB32, not premultiplied, network byte order: see
 /// pixmap()), the tooltip's text, and the menu.
-#[derive(Default)]
+#[derive(Default, Clone, PartialEq)]
 pub struct Shown {
     pub icons: Vec<(i32, Vec<u8>)>,
     pub status: String,
@@ -116,6 +117,7 @@ impl ksni::Tray for Icon {
 
 pub struct Tray {
     showing: std::sync::mpsc::Sender<Shown>,
+    last: std::cell::RefCell<Shown>,
 }
 
 impl Tray {
@@ -136,7 +138,7 @@ impl Tray {
                         handle.update(|icon| icon.shown = latest);
                     }
                 });
-                Some(Self { showing })
+                Some(Self { showing, last: Default::default() })
             }
             Err(err) => {
                 dictate_core::log!("tray: no tray icon: {err}");
@@ -145,9 +147,21 @@ impl Tray {
         }
     }
 
-    /// Show this from now on.
+    /// Show this from now on. Only sent if it differs from what's shown: every update makes the tray ask for
+    /// the menu, which asks us to bring it up to date (opening), which is another update. Sent regardless, that
+    /// went round without end, as fast as the app could draw the icon: a whole processor, and everything else
+    /// the app draws came late.
     pub fn update(&self, shown: Shown) {
-        let _ = self.showing.send(shown);
+        if *self.last.borrow() != shown {
+            self.last.replace(shown.clone());
+            let _ = self.showing.send(shown);
+        }
+    }
+
+    /// Bring the tooltip and the menu up to date, with the icon as it is (the menu is being asked for).
+    pub fn update_menu(&self, status: String, menu: Vec<Item>) {
+        let icons = self.last.borrow().icons.clone();
+        self.update(Shown { icons, status, menu });
     }
 }
 

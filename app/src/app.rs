@@ -244,7 +244,7 @@ impl App {
         *app.sharing.borrow_mut() = share_window::serve(&app);
         *app.tray.borrow_mut() = tray::Tray::start(
             |path| on_main(move |app| drop(menu::choose(&app.menu(), &path))),
-            || on_main(|app| app.show_state()),
+            || on_main(|app| app.tray_menu_asked()),
         );
         // (a menu left open closes when another app gets focus)
         app.focus.on_switch(|| on_main(|app| app.close_menu()));
@@ -316,6 +316,13 @@ impl App {
         let level: Box<dyn Fn() -> f64> = Box::new(move || wav.as_deref().map_or(0.0, capsule::wav_level));
         self.capsule.update(self.state.get(), self.session(), self.since.get(), Some(level));
         self.update_tray();
+    }
+
+    /// The tray is asking for the menu: what it has may be out of date (a setting changed since).
+    fn tray_menu_asked(&self) {
+        if let Some(tray) = &*self.tray.borrow() {
+            tray.update_menu(self.status(), tray::items(&self.menu()));
+        }
     }
 
     fn update_tray(&self) {
