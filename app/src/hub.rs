@@ -67,6 +67,7 @@ pub struct Hub {
     compact: Cell<bool>,
     closed: Cell<bool>,
     resizing: Cell<Option<(u32, std::time::Instant)>>, // size changes not yet logged: how many, since when
+    watching: Cell<u32>, // pointer movements still to be logged after a resize
 }
 
 impl Hub {
@@ -131,6 +132,7 @@ impl Hub {
             page: RefCell::new(String::new()),
             compact: Cell::new(false),
             resizing: Cell::new(None),
+            watching: Cell::new(0),
             closed: Cell::new(false),
         });
         let chosen = Rc::downgrade(&hub);
@@ -159,6 +161,24 @@ impl Hub {
                 hub.resized();
             }
         });
+        // (the pointer's first movements after a resize, for the log: whether they reach us at all, with a button
+        // still thought held, and what shape the pointer had: it kept the resize arrow on one desktop)
+        let moves = gtk::EventControllerMotion::new();
+        moves.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let watched = Rc::downgrade(&hub);
+        moves.connect_motion(move |moves, x, y| {
+            let Some(hub) = watched.upgrade().filter(|hub| hub.watching.get() > 0) else { return };
+            hub.watching.set(hub.watching.get() - 1);
+            let held = moves.current_event_state().intersects(gtk::gdk::ModifierType::BUTTON1_MASK);
+            dictate_core::log!("window: pointer at {x:.0},{y:.0} after the resize, its shape {}, button held: {held}", hub.pointer_shape());
+        });
+        let left = Rc::downgrade(&hub);
+        moves.connect_leave(move |_| {
+            if let Some(hub) = left.upgrade().filter(|hub| hub.watching.get() > 0) {
+                dictate_core::log!("window: pointer left after the resize");
+            }
+        });
+        hub.win.add_controller(moves);
         let resized = Rc::downgrade(&hub);
         hub.win.connect_default_height_notify(move |_| drop(resized.upgrade().map(|hub| hub.resized())));
         hub
@@ -200,7 +220,8 @@ impl Hub {
                 hub.resizing.set(None);
                 let (width, height) = (hub.win.default_width(), hub.win.default_height());
                 let took = since.elapsed().as_millis().saturating_sub(500);
-                dictate_core::log!("window: resized to {width}x{height} ({count} changes over {took} ms)");
+                dictate_core::log!("window: resized to {width}x{height} ({count} changes over {took} ms), the pointer's shape {}", hub.pointer_shape());
+                hub.watching.set(3);
                 // Resized by its edge with the mouse, the pointer kept the resize arrow afterwards, all over the
                 // window: the window manager does the resizing, and we never see the button let go. So its shape
                 // is set afresh (moved over an edge or over text again, it gets theirs as usual).
@@ -212,6 +233,14 @@ impl Hub {
                 surface.set_cursor(Some(&arrow));
             }
         });
+    }
+
+    /// The pointer's shape over the window, as GTK last set it ("default" when it set none).
+    fn pointer_shape(&self) -> String {
+        let Some(surface) = self.win.surface() else { return "?".into() };
+        let pointer = surface.display().default_seat().and_then(|seat| seat.pointer());
+        let cursor = pointer.and_then(|pointer| surface.device_cursor(&pointer)).or_else(|| surface.cursor());
+        cursor.and_then(|cursor| cursor.name()).map_or("default".into(), String::from)
     }
 
     /// Collapse the sidebar to its icons in a narrow window, and back in a wide one.
