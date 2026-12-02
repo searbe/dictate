@@ -141,11 +141,23 @@ impl Hud {
             glib::Propagation::Stop
         });
         win.add_controller(keys);
-        // Pressed on its background: move it with the pointer, as a window's title bar would. (Presses on its
-        // buttons and lists stay theirs: they take the press before it gets here.)
+        // Pressed on its background: move it with the pointer, as a window's title bar would. Not on a button,
+        // a checkbox, a list or anything else that takes presses itself: moving starts on the press, the
+        // window manager takes the pointer, and the click never happens (the mouse did nothing in the window).
         let drag = gtk::GestureClick::builder().button(1).build();
         drag.connect_pressed(|gesture, _, x, y| {
             let Some(win) = gesture.widget().and_downcast::<gtk::Window>() else { return };
+            let mut under = win.pick(x, y, gtk::PickFlags::DEFAULT);
+            while let Some(widget) = under.filter(|widget| widget != win.upcast_ref::<gtk::Widget>()) {
+                let controllers = widget.observe_controllers();
+                let takes_presses = (0..controllers.n_items())
+                    .filter_map(|at| controllers.item(at))
+                    .any(|controller| controller.is::<gtk::Gesture>());
+                if takes_presses || widget.is::<gtk::Button>() || widget.is::<gtk::CheckButton>() || widget.is::<gtk::Editable>() {
+                    return;
+                }
+                under = widget.parent();
+            }
             let toplevel = win.surface().and_then(|surface| surface.downcast::<gtk::gdk::Toplevel>().ok());
             if let (Some(toplevel), Some(device)) = (toplevel, gesture.device()) {
                 toplevel.begin_move(&device, 1, x, y, gesture.current_event_time());

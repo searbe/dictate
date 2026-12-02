@@ -6,12 +6,15 @@ Claude Code from reading Dictate's files itself (a deny rule in ~/.claude/settin
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+
+import pytest
 
 from conftest import ROOT, needs_session
 from harness.client import eventually
@@ -369,3 +372,26 @@ def test_everyday_words_and_what_was_only_said_in_passing_do_not_make_a_match(st
     assert "Sharing the summary of Thu 22 Oct 09:00." in texts  # (not those with only everyday words, or "camera"
     app.click("Refuse", WINDOW)  # said in passing, not in its summary)
     answer(*asked)
+
+
+@pytest.mark.skipif(not shutil.which("xdotool"), reason="needs xdotool, to click with the pointer")
+def test_it_is_answered_with_the_mouse(start):
+    """(Real presses of the pointer, not the buttons told they were clicked: a press that the window took for
+    the start of dragging it never reached the button.)"""
+    def click(label, nth=0):
+        at = app.send("where", label=label, nth=nth, window_title=WINDOW)
+        for step in (["mousemove", str(at["x"] - 6), str(at["y"])], ["mousemove", str(at["x"]), str(at["y"])],
+                     ["click", "1"]):  # (moved there, then pressed, as a hand does: not both in one instant)
+            subprocess.run(["xdotool", *step], check=True, timeout=10)
+            time.sleep(0.1)
+        time.sleep(0.2)
+
+    app = opened(start)
+    asked = ask(app, "the weather")
+    app.wait_window(WINDOW)
+
+    click("Transcript")
+    click("Share")
+
+    eventually(lambda: WINDOW not in app.send("windows")["titles"])  # (Share was clicked)
+    assert "Lovely weather today." in answer(*asked)  # (and so was Transcript, before it)

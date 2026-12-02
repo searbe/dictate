@@ -690,6 +690,41 @@ impl Test {
                 or_fail!(widgets::click(&or_fail!(window()), &label, args["nth"].as_u64().unwrap_or(0) as usize));
                 done
             }
+            // where on the screen a button or checkbox is (its middle), for a test that clicks it with the pointer
+            "where" => {
+                let (window, label) = (or_fail!(window()), text("label").unwrap_or_default());
+                let nth = args["nth"].as_u64().unwrap_or(0) as usize;
+                let found: Option<gtk::Widget> = widgets::labelled::<gtk::Button>(&window, &label)
+                    .into_iter()
+                    .map(|w| w.upcast())
+                    .chain(widgets::labelled::<gtk::CheckButton>(&window, &label).into_iter().map(|w| w.upcast()))
+                    .nth(nth);
+                let widget = or_fail!(found.ok_or(format!("nothing called {label:?}")));
+                let bounds = or_fail!(widget.compute_bounds(&window).ok_or("it has no place yet".to_string()));
+                let (shadow_x, shadow_y) = gtk::prelude::NativeExt::surface_transform(&window);
+                let (x, y) = or_fail!(crate::xwin::position(&window).ok_or("the window has no place yet".to_string()));
+                let across = x as f64 + shadow_x + (bounds.x() + bounds.width() / 2.0) as f64;
+                let down = y as f64 + shadow_y + (bounds.y() + bounds.height() / 2.0) as f64;
+                Answer::Now(Ok(json!({"x": across.round() as i64, "y": down.round() as i64})))
+            }
+            // the pointer's shape over the window (as the window asks for it), and where its right edge and its
+            // middle are on the screen
+            "cursor" => {
+                let window = or_fail!(window());
+                let (shadow_x, shadow_y) = gtk::prelude::NativeExt::surface_transform(&window);
+                let (x, y) = or_fail!(crate::xwin::position(&window).ok_or("the window has no place yet".to_string()));
+                let (left, top) = (x as f64 + shadow_x, y as f64 + shadow_y);
+                let (width, height) = (window.width() as f64, window.height() as f64);
+                let pointer = gtk::prelude::WidgetExt::display(&window).default_seat().and_then(|seat| seat.pointer());
+                let name = window
+                    .surface()
+                    .and_then(|surface| pointer.and_then(|pointer| surface.device_cursor(&pointer)).or_else(|| surface.cursor()))
+                    .and_then(|cursor| cursor.name())
+                    .map(String::from);
+                Answer::Now(Ok(json!({"name": name, "edge": [(left + width).round() as i64, (top + height / 2.0).round() as i64],
+                                      "middle": [(left + width / 2.0).round() as i64, (top + height / 2.0).round() as i64],
+                                      "width": window.width()})))
+            }
             "fill" => {
                 let field = or_fail!(widgets::field(&or_fail!(window()), &text("name").unwrap_or_default()));
                 widgets::fill(&field, &text("text").unwrap_or_default());
