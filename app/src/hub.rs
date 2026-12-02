@@ -174,7 +174,7 @@ impl Hub {
         });
         let left = Rc::downgrade(&hub);
         moves.connect_leave(move |_| {
-            if let Some(hub) = left.upgrade().filter(|hub| hub.watching.get() > 0) {
+            if left.upgrade().is_some_and(|hub| hub.watching.get() > 0) {
                 dictate_core::log!("window: pointer left after the resize");
             }
         });
