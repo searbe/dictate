@@ -68,6 +68,7 @@ pub struct Hub {
     closed: Cell<bool>,
     resizing: Cell<Option<(u32, std::time::Instant)>>, // size changes not yet logged: how many, since when
     watching: Cell<u32>, // pointer movements still to be logged after a resize
+    by_edge: Cell<bool>, // the mouse was pressed on the window's edge: the resize that follows is by hand
 }
 
 impl Hub {
@@ -133,6 +134,7 @@ impl Hub {
             compact: Cell::new(false),
             resizing: Cell::new(None),
             watching: Cell::new(0),
+            by_edge: Cell::new(false),
             closed: Cell::new(false),
         });
         let chosen = Rc::downgrade(&hub);
@@ -179,6 +181,15 @@ impl Hub {
             }
         });
         hub.win.add_controller(moves);
+        let presses = gtk::GestureClick::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let pressed = Rc::downgrade(&hub);
+        presses.connect_pressed(move |_, _, x, y| {
+            let Some(hub) = pressed.upgrade() else { return };
+            // (on the window itself, not on anything in it: its edge, in its shadow)
+            let on_edge = hub.win.pick(x, y, gtk::PickFlags::DEFAULT).is_none_or(|under| under == *hub.win.upcast_ref::<gtk::Widget>());
+            hub.by_edge.set(on_edge);
+        });
+        hub.win.add_controller(presses);
         let resized = Rc::downgrade(&hub);
         hub.win.connect_default_height_notify(move |_| drop(resized.upgrade().map(|hub| hub.resized())));
         hub
@@ -223,15 +234,42 @@ impl Hub {
                 dictate_core::log!("window: resized to {width}x{height} ({count} changes over {took} ms), the pointer's shape {}", hub.pointer_shape());
                 hub.watching.set(3);
                 // Resized by its edge with the mouse, the pointer kept the resize arrow afterwards, all over the
-                // window: the window manager does the resizing, and we never see the button let go. So its shape
-                // is set afresh (moved over an edge or over text again, it gets theirs as usual).
-                let Some(surface) = hub.win.surface() else { return };
-                let Some(arrow) = gtk::gdk::Cursor::from_name("default", None) else { return };
-                if let Some(pointer) = surface.display().default_seat().and_then(|seat| seat.pointer()) {
-                    surface.set_device_cursor(&pointer, &arrow);
+                // window, until it left the window and came back. GTK had the right shape (the log said so): it
+                // wasn't being shown. The window manager shows its own arrow while it resizes, and the X server
+                // (Xwayland), having changed the shape meanwhile, waits for that to be shown before sending
+                // another: it never is. The pointer entering the window makes it send the shape afresh, so the
+                // window stops taking the pointer for a moment, and it "enters" again.
+                if hub.by_edge.replace(false) {
+                    hub.reenter();
                 }
-                surface.set_cursor(Some(&arrow));
             }
+        });
+    }
+
+    /// Stop taking the pointer for a moment, so that it "enters" the window again. Not while a button is held
+    /// (something's being dragged: the edge still, or a divider): then, once it's let go.
+    fn reenter(self: &Rc<Self>) {
+        let Some(surface) = self.win.surface() else { return };
+        let pointer = surface.display().default_seat().and_then(|seat| seat.pointer());
+        let held = pointer.and_then(|pointer| surface.device_position(&pointer)).is_some_and(|(_, _, state)| {
+            state.intersects(gtk::gdk::ModifierType::BUTTON1_MASK | gtk::gdk::ModifierType::BUTTON2_MASK | gtk::gdk::ModifierType::BUTTON3_MASK)
+        });
+        let hub = Rc::downgrade(self);
+        if held {
+            glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || drop(hub.upgrade().map(|hub| hub.reenter())));
+            return;
+        }
+        dictate_core::log!("window: resized by its edge: letting go of the pointer for a moment, so its shape is sent again");
+        surface.set_input_region(Some(&gtk::cairo::Region::create()));
+        glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            let Some(hub) = hub.upgrade() else { return };
+            let Some(surface) = hub.win.surface() else { return };
+            // (as GTK sets it: the window, and HANDLE px of its shadow to resize it by)
+            const HANDLE: i32 = 12;
+            let (x, y) = gtk::prelude::NativeExt::surface_transform(&hub.win);
+            let room = gtk::cairo::RectangleInt::new(x as i32 - HANDLE, y as i32 - HANDLE, hub.win.width() + 2 * HANDLE, hub.win.height() + 2 * HANDLE);
+            surface.set_input_region(Some(&gtk::cairo::Region::create_rectangle(&room)));
+            hub.win.queue_allocate(); // (and GTK sets its own again)
         });
     }
 

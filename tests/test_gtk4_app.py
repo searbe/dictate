@@ -76,6 +76,14 @@ def test_dragging_the_windows_edge_resizes_it_all_the_way(start):
         pointer("mousemove", across - 10 * step, down)
         widths.append(app.send("cursor", window_title="Settings")["width"])
     pointer("mouseup", 1)
+    time.sleep(1)  # (once it's settled, the window lets go of the pointer for a moment and takes it again)
+    pointer("mousemove", across - 200 - 40, down)
+    pointer("mousemove", across - 200, down)
+    pointer("mousedown", 1)
+    pointer("mousemove", across - 250, down)
+    pointer("mouseup", 1)
+    again = app.send("cursor", window_title="Settings")["width"]
 
     assert widths == [at["width"] - 10 * step for step in range(1, 21)]
+    assert again == at["width"] - 250  # (and by its edge again afterwards)
     assert "WM_DELETE_WINDOW" in protocols and "_NET_WM_SYNC_REQUEST" not in protocols
