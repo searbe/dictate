@@ -145,6 +145,24 @@ pub fn states(window: &impl IsA<gtk::Native>) -> Vec<String> {
     }
 }
 
+/// Before it's shown: the window manager resizes it without waiting for it (no _NET_WM_SYNC_REQUEST among its
+/// protocols, and no counter). With it, on KWin under XWayland, a resize by the edge went a few steps and
+/// stopped, the window frozen at the size it had reached, though the app was idle and answering.
+pub fn no_sync(window: &impl IsA<gtk::Native>) {
+    let Some((display, id)) = handle(window) else { return };
+    unsafe {
+        let (mut protocols, mut count) = (std::ptr::null_mut(), 0);
+        if xlib::XGetWMProtocols(display, id, &mut protocols, &mut count) != 0 && !protocols.is_null() {
+            let sync = atom(display, "_NET_WM_SYNC_REQUEST");
+            let all = std::slice::from_raw_parts(protocols, count as usize);
+            let mut kept: Vec<xlib::Atom> = all.iter().copied().filter(|&protocol| protocol != sync).collect();
+            xlib::XSetWMProtocols(display, id, kept.as_mut_ptr(), kept.len() as i32);
+            xlib::XFree(protocols.cast());
+        }
+        xlib::XDeleteProperty(display, id, atom(display, "_NET_WM_SYNC_REQUEST_COUNTER"));
+    }
+}
+
 /// Right after it's shown: the window never takes the keyboard's focus, shown or clicked (a toast). It says so
 /// three ways, as window managers differ in which they read: no input in WM_HINTS, no WM_TAKE_FOCUS among its
 /// protocols, and a user time of 0 ("not shown by anything the user just did").

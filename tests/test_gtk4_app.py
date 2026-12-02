@@ -1,6 +1,7 @@
 """The Rust app (app/, GTK 4), as it comes together: it starts, and its window opens on a page. The behaviour
 tests still run against the Python app."""
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -47,3 +48,34 @@ def test_it_starts_for_real_and_stops_cleanly(tmp_path):
     # idle, its main thread rests (it once spent a whole processor redrawing the tray icon without end)
     assert busy < 1, f"its main thread used {busy:.1f} s of processor in 8 s, doing nothing"
     print(log)
+
+
+@pytest.mark.skipif(not shutil.which("xdotool"), reason="needs xdotool, to drag with the pointer")
+def test_dragging_the_windows_edge_resizes_it_all_the_way(start):
+    """(With the pointer, a step at a time. And the window asks the window manager not to wait for it between
+    steps: on a real KWin desktop, waiting, it went a few steps and froze.)"""
+    def pointer(*args):
+        subprocess.run(["xdotool", *map(str, args)], check=True, timeout=10)
+        time.sleep(0.05)
+
+    app = start(refinements=[])
+    app.send("menu", path=["Settings…"])
+    app.wait_window("Settings")
+    time.sleep(0.5)
+    at = app.send("cursor", window_title="Settings")
+    found = subprocess.run(["xdotool", "search", "--name", "^Settings$"], capture_output=True, text=True)
+    window = found.stdout.split()[0]
+    protocols = subprocess.run(["xprop", "-id", window, "WM_PROTOCOLS"], capture_output=True, text=True).stdout
+    across, down = at["edge"][0] + 3, at["edge"][1]
+
+    pointer("mousemove", across - 40, down)
+    pointer("mousemove", across, down)
+    pointer("mousedown", 1)
+    widths = []
+    for step in range(1, 21):
+        pointer("mousemove", across - 10 * step, down)
+        widths.append(app.send("cursor", window_title="Settings")["width"])
+    pointer("mouseup", 1)
+
+    assert widths == [at["width"] - 10 * step for step in range(1, 21)]
+    assert "WM_DELETE_WINDOW" in protocols and "_NET_WM_SYNC_REQUEST" not in protocols

@@ -252,11 +252,12 @@ impl Hub {
         page.shown(&args);
         if !self.win.is_visible() {
             self.win.set_focus_visible(false);
+            gtk::prelude::WidgetExt::realize(&self.win);
+            crate::xwin::no_sync(&self.win);
             if focus {
                 self.win.present();
             } else {
                 // (shown without taking the keyboard: you're mid-conversation, in another window)
-                gtk::prelude::WidgetExt::realize(&self.win);
                 crate::xwin::no_focus(&self.win);
                 self.win.set_visible(true);
             }
