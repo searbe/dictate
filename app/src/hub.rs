@@ -75,28 +75,6 @@ impl Hub {
         let bar = gtk::HeaderBar::new();
         bar.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0))); // the page says what it is; the bar only holds the window's buttons
         win.set_titlebar(Some(&bar));
-        // Resized by its edge with the mouse, the pointer kept the resize arrow afterwards, over the whole window:
-        // the window manager does the resizing, and we never see the button let go. A quarter of a second after
-        // its size last changed, the pointer's shape is set afresh (the next movement over an edge, or over
-        // text, sets its own again).
-        let settling: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
-        let settle = move |win: &gtk::Window| {
-            if let Some(waiting) = settling.take() {
-                waiting.remove();
-            }
-            let (win, settling_then) = (win.downgrade(), settling.clone());
-            settling.set(Some(glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
-                settling_then.set(None);
-                let Some(surface) = win.upgrade().and_then(|win| win.surface()) else { return };
-                let Some(arrow) = gtk::gdk::Cursor::from_name("default", None) else { return };
-                if let Some(pointer) = surface.display().default_seat().and_then(|seat| seat.pointer()) {
-                    surface.set_device_cursor(&pointer, &arrow);
-                }
-                surface.set_cursor(Some(&arrow));
-            })));
-        };
-        win.connect_default_width_notify(settle.clone());
-        win.connect_default_height_notify(settle);
 
         let side = d::classes(gtk::Box::new(gtk::Orientation::Vertical, 0), &["sidebar"]);
         side.set_size_request(200, -1);
