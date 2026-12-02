@@ -47,6 +47,10 @@ and `dictate --record` records through the real recording code with a stand-in `
 Everything else is real: the GTK windows and menus, the clipboard, D-Bus, the KWin script (on a real headless
 KWin), the tray protocol, the files in the data folder, starting and stopping llama-server as a process.
 
+A click on a button or checkbox is a real press of the pointer (`xdotool`, moved there and then pressed), so a
+window that ignores the mouse fails its tests; where the pointer can't reach (scrolled out of sight, a switch,
+no `xdotool`) the button is told it was clicked. `DICTATE_TEST_NO_MOUSE=1` turns the pointer off.
+
 Tests find things the way a user does: windows by title (the Dictate window's is the page shown), buttons by
 their label or, for icon buttons, the tooltip that names them, fields by the label above them, switches by their
 setting's title. `tests/harness/client.py` has the vocabulary (`dictate()`, `click()`, `read()`, `focus()`, …).

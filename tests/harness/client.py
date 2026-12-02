@@ -1,12 +1,14 @@
 """The test's side of app/src/harness: starts Dictate in its own process and talks to it like a user would."""
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
 HERE = Path(__file__).parent
+MOUSE = bool(shutil.which("xdotool")) and not os.environ.get("DICTATE_TEST_NO_MOUSE")
 
 
 class Dictate:
@@ -146,7 +148,32 @@ class Dictate:
         return self.send("read", window_title=window)["texts"]
 
     def click(self, label, window=None, nth=0):
-        self.send("click", label=label, window_title=window, nth=nth)
+        """Click a button or checkbox with the pointer, as a mouse would (xdotool): a button that's told it was
+        clicked says nothing about whether a press reaches it. Where the pointer can't (scrolled out of sight,
+        a switch, no xdotool), it's told."""
+        def where():
+            try:
+                at = self.send("where", label=label, window_title=window, nth=nth) if MOUSE else None
+            except AssertionError:
+                return None
+            return at and (at["x"], at["y"])
+
+        at, before = where(), None
+        for _ in range(20):  # (once it's stopped moving: a page still being laid out puts another button there)
+            if at == before:
+                break
+            time.sleep(0.05)
+            at, before = where(), at
+        if not at:
+            return self.send("click", label=label, window_title=window, nth=nth)
+        at = {"x": at[0], "y": at[1]}
+        for step in (["mousemove", str(at["x"] - 4), str(at["y"])], ["mousemove", str(at["x"]), str(at["y"])],
+                     ["click", "1"]):  # (moved there, then pressed, as a hand does: not both in one instant)
+            subprocess.run(["xdotool", *step], check=True, timeout=10)
+            time.sleep(0.03)
+        self.send("windows")  # (answered once the app has dealt with the click)
+        # (and away again, off every window: left there, its tooltip comes up and is read as text in the window)
+        subprocess.run(["xdotool", "mousemove", "1", "1"], check=True, timeout=10)
 
     def dictations(self):
         """What's been kept of each dictation (data/dictations.jsonl), oldest first."""

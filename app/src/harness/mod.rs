@@ -694,13 +694,20 @@ impl Test {
             "where" => {
                 let (window, label) = (or_fail!(window()), text("label").unwrap_or_default());
                 let nth = args["nth"].as_u64().unwrap_or(0) as usize;
+                // (what "click" would click: the nth button so called, else the first checkbox)
                 let found: Option<gtk::Widget> = widgets::labelled::<gtk::Button>(&window, &label)
                     .into_iter()
+                    .nth(nth)
                     .map(|w| w.upcast())
-                    .chain(widgets::labelled::<gtk::CheckButton>(&window, &label).into_iter().map(|w| w.upcast()))
-                    .nth(nth);
+                    .or_else(|| widgets::labelled::<gtk::CheckButton>(&window, &label).into_iter().next().map(|w| w.upcast()));
                 let widget = or_fail!(found.ok_or(format!("nothing called {label:?}")));
                 let bounds = or_fail!(widget.compute_bounds(&window).ok_or("it has no place yet".to_string()));
+                // (only where the pointer would reach it: not scrolled out of sight, or under something else)
+                let (mid_x, mid_y) = ((bounds.x() + bounds.width() / 2.0) as f64, (bounds.y() + bounds.height() / 2.0) as f64);
+                let under = window.pick(mid_x, mid_y, gtk::PickFlags::DEFAULT);
+                if !under.is_some_and(|under| under == widget || under.is_ancestor(&widget)) || !widget.is_sensitive() {
+                    return Answer::Now(Err(format!("{label:?} can't be reached with the pointer")));
+                }
                 let (shadow_x, shadow_y) = gtk::prelude::NativeExt::surface_transform(&window);
                 let (x, y) = or_fail!(crate::xwin::position(&window).ok_or("the window has no place yet".to_string()));
                 let across = x as f64 + shadow_x + (bounds.x() + bounds.width() / 2.0) as f64;
