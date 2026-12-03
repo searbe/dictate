@@ -590,8 +590,8 @@ impl App {
         self.tell("recording", json!({"path": wav, "speakers": false, "echo_cancel": false, "mic": mic}));
         self.set_state(State::Rec);
         match pressed.and_then(|at| at.elapsed().ok()) {
-            Some(gone) => log!("app: recording: {:.0} ms after the key was pressed", gone.as_secs_f64() * 1000.0),
-            None => log!("app: recording"),
+            Some(gone) => log!("app: recording: {:.0} ms after the key was pressed, in {:?}", gone.as_secs_f64() * 1000.0, self.focus.snapshot().cls),
+            None => log!("app: recording, in {:?}", self.focus.snapshot().cls),
         }
     }
 
@@ -619,7 +619,10 @@ impl App {
             ..Default::default()
         };
         let (model, gpu, data) = (self.ports.model.clone(), self.ports.gpu.clone(), self.data.clone());
+        // (when Dictate got to the let-go, and where the text will go: if the app was too busy to see it at once,
+        // this is later than the key, and perhaps another window)
         let held = self.since.get().and_then(|since| since.elapsed().ok()).map_or(0.0, |held| held.as_secs_f64());
+        log!("app: let go after {held:.1} s, in {:?}", window.cls);
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
             let took = |since: &mut std::time::Instant| {
@@ -663,7 +666,7 @@ impl App {
             }
             let refined = took(&mut step);
             log!(
-                "app: let go after {held:.1} s; heard {} words in {heard} ms, cleanup {cleaned} ms, refinement {refined} ms ({} ms in all)",
+                "app: heard {} words in {heard} ms, cleanup {cleaned} ms, refinement {refined} ms ({} ms in all)",
                 d.raw.split_whitespace().count(),
                 began.elapsed().as_millis()
             );
