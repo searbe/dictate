@@ -378,6 +378,10 @@ impl Card for TestCard {
         self.server.release();
     }
 
+    fn loaded(&self) -> bool {
+        self.server.loaded()
+    }
+
     fn as_gpu(self: Arc<Self>) -> Arc<dyn waiting::Gpu> {
         self
     }
@@ -638,7 +642,7 @@ impl Test {
                 app.capsule.win.set_visible(false);
                 done
             }
-            "icon" => Answer::Now(Ok(json!({"waiting": app.capsule.waiting(), "status": app.status()}))),
+            "icon" => Answer::Now(Ok(json!({"waiting": app.capsule.waiting(), "status": app.status(), "tooltip": app.capsule.tooltip()}))),
             "flashing" => {
                 // watched for a second: is it ever lit up, and ever not?
                 let (app, seen, left) = (app.clone(), Rc::new(RefCell::new((false, false))), Rc::new(RefCell::new(100)));

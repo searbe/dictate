@@ -75,6 +75,14 @@ pub fn current() -> Option<Rc<App>> {
 }
 
 /// Do something with the app on the GTK thread, from any thread.
+/// What a dictation is doing once it's let go (shown by hovering over the capsule).
+#[derive(Clone)]
+pub enum Step {
+    Hearing,            // transcribing what was still being said
+    Cleanup,            // tidying up the transcript (or waiting for the model to load, to)
+    Refinement(String), // applying this refinement
+}
+
 /// A dictation on its way out: put on the clipboard, then pasted, typed or left there.
 struct Outgoing {
     text: String,
@@ -146,6 +154,7 @@ pub struct App {
     since: Cell<Option<SystemTime>>,       // when it started
     cancelled: RefCell<Option<PathBuf>>,   // the recording of a dictation to drop (it was the first tap of the transcribe gesture)
     outbox: RefCell<std::collections::VecDeque<Outgoing>>, // dictations to put on the clipboard and paste, in turn
+    step: RefCell<Option<(Step, std::time::Instant)>>, // what the dictation being processed is doing, since when
     sending: Cell<bool>,                   // one of them is being pasted now
     previous: RefCell<Option<PathBuf>>,    // the recording of the dictation before this one
     wav: RefCell<Option<PathBuf>>,         // the recording of the latest dictation
@@ -210,6 +219,7 @@ impl App {
             since: Cell::new(None),
             cancelled: RefCell::new(None),
             outbox: RefCell::default(),
+            step: RefCell::new(None),
             sending: Cell::new(false),
             previous: RefCell::new(None),
             wav: RefCell::new(None),
@@ -360,8 +370,58 @@ impl App {
         tray.update(tray::Shown { icons, status: self.status(), menu: tray::items(&self.menu()) });
     }
 
+    /// The dictation being processed is at step (None: it's done). Said by the capsule's tooltip and the tray's,
+    /// with how long it's been at it, until it's done.
+    fn set_step(self: &Rc<Self>, step: Option<Step>) {
+        let was = self.step.replace(step.map(|step| (step, std::time::Instant::now()))).is_some();
+        self.show_step();
+        if was || self.step.borrow().is_none() {
+            return; // (already being kept up to date; or nothing to keep up to date)
+        }
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(250), move || match app.upgrade() {
+            Some(app) if app.step.borrow().is_some() => {
+                app.show_step();
+                glib::ControlFlow::Continue
+            }
+            _ => glib::ControlFlow::Break,
+        });
+    }
+
+    fn show_step(&self) {
+        let words = self.step_words();
+        self.capsule.set_tooltip(words.as_deref());
+        if let Some(tray) = &*self.tray.borrow() {
+            tray.update_menu(self.status(), tray::items(&self.menu()));
+        }
+    }
+
+    /// What the dictation being processed is doing, in words: e.g. "Transcribed. Waiting for the language model
+    /// to load on the graphics card · 4 s".
+    pub fn step_words(&self) -> Option<String> {
+        let (step, since) = self.step.borrow().clone()?;
+        let place = match self.ports.gpu.mode().as_deref() {
+            Some("gpu") => " on the graphics card",
+            Some("cpu") => " on the processor",
+            _ => "",
+        };
+        let words = match step {
+            Step::Hearing => "Transcribing the end of what you said".to_string(),
+            Step::Cleanup if !self.ports.gpu.loaded() => format!("Transcribed. Waiting for the language model to load{place}"),
+            Step::Cleanup => format!("Transcribed. Tidying it up{place}"),
+            Step::Refinement(name) if !self.ports.gpu.loaded() => {
+                format!("Waiting for the language model to load{place}, for the \u{201c}{name}\u{201d} refinement")
+            }
+            Step::Refinement(name) => format!("Applying the \u{201c}{name}\u{201d} refinement{place}"),
+        };
+        Some(format!("{words} · {} s", since.elapsed().as_secs()))
+    }
+
     /// What Dictate's doing, for the tray icon's tooltip: while transcribing, for how long, and the topic.
     pub fn status(&self) -> String {
+        if let Some(step) = self.step_words() {
+            return step;
+        }
         let n = self.waiting.jobs().len();
         let Some(session) = self.session() else {
             return if n > 0 { waiting::status(n) } else { "Hold Ctrl+Win to dictate".into() };
@@ -623,6 +683,7 @@ impl App {
         // this is later than the key, and perhaps another window)
         let held = self.since.get().and_then(|since| since.elapsed().ok()).map_or(0.0, |held| held.as_secs_f64());
         log!("app: let go after {held:.1} s, in {:?}", window.cls);
+        self.set_step(Some(Step::Hearing));
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
             let took = |since: &mut std::time::Instant| {
@@ -638,6 +699,9 @@ impl App {
             dictating.rec.stop(); // here, not on the GTK thread: pw-record takes ~0.35 s to finish the file
             d.raw = dictating.hearing.finish(); // most of it, if not all, was recognised while you were speaking
             let heard = took(&mut step);
+            if d.cleanup && !d.raw.is_empty() {
+                on_main(|app| app.set_step(Some(Step::Cleanup)));
+            }
             let mut pick = false;
             if d.cleanup && !d.raw.is_empty() {
                 d.cleaned = refine::cleanup(model.as_ref(), &data, &d.raw, &context);
@@ -658,6 +722,8 @@ impl App {
                 None
             };
             if let Some(refinement) = &refinement {
+                let name = refinement.name.clone();
+                on_main(move |app| app.set_step(Some(Step::Refinement(name))));
                 d.text = refine::apply(model.as_ref(), &d.text, refinement, &context);
                 d.refinement = Some(refinement.name.clone());
             }
@@ -671,6 +737,7 @@ impl App {
                 began.elapsed().as_millis()
             );
             on_main(move |app| {
+                app.set_step(None);
                 if pick {
                     app.pick_refinement(d, window);
                 } else if paste {
@@ -754,11 +821,15 @@ impl App {
             let Some(app) = app.upgrade() else { return };
             let Some(refinement) = refinement else { return app.paste(dictation.clone(), paste, 400) };
             app.set_state(State::Busy);
+            app.set_step(Some(Step::Refinement(refinement.name.clone())));
             let (model, mut d, context) = (app.ports.model.clone(), dictation.clone(), window.describe());
             std::thread::spawn(move || {
                 d.text = refine::apply(model.as_ref(), &d.cleaned, &refinement, &context);
                 d.refinement = Some(refinement.name.clone());
-                on_main(move |app| app.paste(d, true, 400));
+                on_main(move |app| {
+                    app.set_step(None);
+                    app.paste(d, true, 400);
+                });
             });
         };
         huds::RefinementPicker::show(self, &text, chosen, move || {

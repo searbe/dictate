@@ -11,7 +11,8 @@ message, if it has no transcript) and the whole user message decides the answer:
 A token is a word here (/tokenize too); a prompt that leaves no room for max_tokens in the context (-c) is an HTTP
 500, as llama-server's is.
 No rule matches → the transcript comes back unchanged (a model with nothing to fix).
-$FAKE_LLAMA_LOAD: seconds before it starts answering, as a model loading from a cold disk.
+$FAKE_LLAMA_LOAD: seconds before it starts answering, as a model loading from a cold disk; $FAKE_LLAMA_SLOW:
+seconds each answer takes.
 Each request is appended to $FAKE_LLAMA_LOG as {"system", "text", "args"}; startup is logged as {"started"}."""
 import json
 import os
@@ -71,6 +72,9 @@ class Handler(BaseHTTPRequestHandler):
         context = int(ARGS[ARGS.index("-c") + 1]) if "-c" in ARGS else None
         if context and len(system.split()) + len(user.split()) + body["max_tokens"] > context:
             return self.reply(500, {"error": "the request exceeds the available context size"})
+        if os.environ.get("FAKE_LLAMA_SLOW"):  # (a model on a busy graphics card: slow to answer)
+            import time
+            time.sleep(float(os.environ["FAKE_LLAMA_SLOW"]))
         out = answer(system, text, user)
         if out is None:
             return self.reply(500, {"error": "fake failure"})

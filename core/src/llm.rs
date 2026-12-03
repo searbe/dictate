@@ -129,6 +129,7 @@ struct State {
     hold: bool,    // a dictation is using it
     keep: u32,     // calls being transcribed, or finished (keep(true) each, keep(false) when they're done)
     busy: u32,     // requests being answered (never unloaded mid-answer: on the CPU one can take minutes)
+    loaded: bool,  // it has answered since it was started: the model's loaded
     last: Option<Instant>, // when it was last used
     port: u16,     // chosen at first start
 }
@@ -174,6 +175,12 @@ impl Server {
     }
 
     /// "gpu" or "cpu": where the loaded model runs (the larger one on the GPU), or None if none is loaded.
+    /// Whether the model has finished loading (it's running, and has answered since it was started).
+    pub fn loaded(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        state.running() && state.loaded
+    }
+
     pub fn mode(&self) -> Option<String> {
         let mut state = self.state.lock().unwrap();
         if state.running() { state.mode.clone() } else { None }
@@ -193,6 +200,7 @@ impl Server {
             return;
         }
         state.mode = Some(mode.into());
+        state.loaded = false;
         let (model, device) = if mode == "gpu" {
             (&setup.gpu_model, ["--device", "Vulkan0", "-ngl", "99"])
         } else {
@@ -254,6 +262,7 @@ impl Server {
             return;
         }
         let Some(mut child) = state.child.take() else { return };
+        state.loaded = false;
         unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
         let deadline = Instant::now() + Duration::from_secs(3);
         while matches!(child.try_wait(), Ok(None)) {
@@ -290,6 +299,7 @@ impl Server {
                 return Err(Wrong::Server("llama-server isn't running".into()));
             }
             if self.post("/health", None, Duration::from_secs(1)).is_ok() {
+                self.state.lock().unwrap().loaded = true;
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(100));

@@ -261,3 +261,21 @@ def test_two_dictations_waiting_for_the_model_are_both_pasted_in_turn(start):
     eventually(lambda: len(pasted()) == 2, timeout=15)
     assert pasted() == ["the first thing", "the second thing"]
     assert [d["text"] for d in app.dictations()] == ["the first thing", "the second thing"]
+
+
+def test_hovering_over_the_capsule_while_it_works_says_what_it_is_doing(start):
+    """The capsule's three dots look the same whatever it's doing: its tooltip (and the tray's) says which."""
+    slow = {"FAKE_LLAMA_LOAD": "2", "FAKE_LLAMA_SLOW": "2"}  # (to load, and to answer)
+    app = start(refinements=[refinement("Notes", "n", apps="kate")], env=slow)
+    app.focus("org.kde.kate", "notes.txt — Kate")
+    said = lambda: app.send("icon")["tooltip"] or ""
+
+    mark = app.dictate("the first thing", wait=False)
+
+    eventually(lambda: said().startswith("Transcribed. Waiting for the language model to load on the"), timeout=5)
+    assert app.send("icon")["status"] == said()  # (the tray's says the same)
+    eventually(lambda: said().startswith("Transcribed. Tidying it up on the"), timeout=6)
+    eventually(lambda: said().startswith("Applying the “Notes” refinement on the"), timeout=6)
+    assert said().endswith(" s")  # (and for how long)
+    app.result(mark, timeout=10)
+    assert said() == ""  # done: nothing to say

@@ -324,6 +324,17 @@ impl Capsule {
         self.area.add_controller(hover);
     }
 
+    /// What hovering over it says (None: nothing).
+    pub fn set_tooltip(&self, words: Option<&str>) {
+        if self.area.tooltip_text().as_deref() != words {
+            self.area.set_tooltip_text(words);
+        }
+    }
+
+    pub fn tooltip(&self) -> Option<String> {
+        self.area.tooltip_text().map(String::from)
+    }
+
     fn hover(&self, on: bool) {
         self.look.borrow_mut().hovered = on;
         self.area.queue_draw();

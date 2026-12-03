@@ -83,6 +83,8 @@ pub trait Card: waiting::Gpu {
     fn hold(&self);
     /// The dictation that held it is done: it may be unloaded once it's been unused for a while.
     fn release(&self);
+    /// Whether the language model has finished loading.
+    fn loaded(&self) -> bool;
     fn as_gpu(self: Arc<Self>) -> Arc<dyn waiting::Gpu>;
 }
 
@@ -286,6 +288,10 @@ impl Card for RealCard {
 
     fn release(&self) {
         self.server.release();
+    }
+
+    fn loaded(&self) -> bool {
+        self.server.loaded()
     }
 
     fn as_gpu(self: Arc<Self>) -> Arc<dyn waiting::Gpu> {
