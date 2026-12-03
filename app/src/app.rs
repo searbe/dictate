@@ -155,6 +155,7 @@ pub struct App {
     cancelled: RefCell<Option<PathBuf>>,   // the recording of a dictation to drop (it was the first tap of the transcribe gesture)
     outbox: RefCell<std::collections::VecDeque<Outgoing>>, // dictations to put on the clipboard and paste, in turn
     step: RefCell<Option<(Step, std::time::Instant)>>, // what the dictation being processed is doing, since when
+    working: Cell<u32>, // dictations being turned into text (Dictate's share of the processor is raised meanwhile)
     sending: Cell<bool>,                   // one of them is being pasted now
     previous: RefCell<Option<PathBuf>>,    // the recording of the dictation before this one
     wav: RefCell<Option<PathBuf>>,         // the recording of the latest dictation
@@ -220,6 +221,7 @@ impl App {
             cancelled: RefCell::new(None),
             outbox: RefCell::default(),
             step: RefCell::new(None),
+            working: Cell::new(0),
             sending: Cell::new(false),
             previous: RefCell::new(None),
             wav: RefCell::new(None),
@@ -368,6 +370,17 @@ impl App {
             })
             .collect();
         tray.update(tray::Shown { icons, status: self.status(), menu: tray::items(&self.menu()) });
+    }
+
+    /// A dictation started (true) or finished (false) being turned into text: while any is, Dictate's share of
+    /// the processor is raised (priority.rs).
+    fn working(&self, on: bool) {
+        let before = self.working.get();
+        let now = if on { before + 1 } else { before.saturating_sub(1) };
+        self.working.set(now);
+        if (before == 0) != (now == 0) {
+            (self.ports.priority)(now > 0);
+        }
     }
 
     /// The dictation being processed is at step (None: it's done). Said by the capsule's tooltip and the tray's,
@@ -684,6 +697,7 @@ impl App {
         let held = self.since.get().and_then(|since| since.elapsed().ok()).map_or(0.0, |held| held.as_secs_f64());
         log!("app: let go after {held:.1} s, in {:?}", window.cls);
         self.set_step(Some(Step::Hearing));
+        self.working(true);
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
             let took = |since: &mut std::time::Instant| {
@@ -738,6 +752,7 @@ impl App {
             );
             on_main(move |app| {
                 app.set_step(None);
+                app.working(false);
                 if pick {
                     app.pick_refinement(d, window);
                 } else if paste {
@@ -822,12 +837,14 @@ impl App {
             let Some(refinement) = refinement else { return app.paste(dictation.clone(), paste, 400) };
             app.set_state(State::Busy);
             app.set_step(Some(Step::Refinement(refinement.name.clone())));
+            app.working(true);
             let (model, mut d, context) = (app.ports.model.clone(), dictation.clone(), window.describe());
             std::thread::spawn(move || {
                 d.text = refine::apply(model.as_ref(), &d.cleaned, &refinement, &context);
                 d.refinement = Some(refinement.name.clone());
                 on_main(move |app| {
                     app.set_step(None);
+                    app.working(false);
                     app.paste(d, true, 400);
                 });
             });

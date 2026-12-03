@@ -50,6 +50,7 @@ struct World {
     microphones: Mutex<Vec<microphone::Mic>>,      // the microphones connected, the default one first
     gpu: Mutex<String>,                            // the graphics card: "free", "busy" or "none"
     notes: Mutex<Vec<Box<dyn FnOnce(&str) + Send>>>, // each desktop notification's buttons, newest last
+    priority: Mutex<Vec<bool>>,                    // Dictate's share of the processor asked for: raised or not, in turn
 }
 
 /// A call's recording of one source, as far as the test reaches into it.
@@ -451,6 +452,7 @@ pub fn run(gtk: &gtk::Application) {
         model: Arc::new(TestModel(card.clone())),
         gpu: card,
         microphones: Arc::new(move || listed.microphones.lock().unwrap().clone()),
+        priority: { let asked = world.clone(); Arc::new(move |raised| asked.priority.lock().unwrap().push(raised)) },
     };
     let pace = app::Pace { quiet: number("DICTATE_TEST_QUIET").unwrap_or(app::Pace::default().quiet), quiet_check: 0.2 };
     unsafe { std::env::set_var("DICTATE_NO_LOAD", "1") };
@@ -642,6 +644,7 @@ impl Test {
                 app.capsule.win.set_visible(false);
                 done
             }
+            "priority" => Answer::Now(Ok(json!({"asked": *self.world.priority.lock().unwrap()}))),
             "icon" => Answer::Now(Ok(json!({"waiting": app.capsule.waiting(), "status": app.status(), "tooltip": app.capsule.tooltip()}))),
             "flashing" => {
                 // watched for a second: is it ever lit up, and ever not?

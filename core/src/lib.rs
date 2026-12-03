@@ -36,6 +36,7 @@ pub mod notify;
 pub mod pace;
 pub mod paste;
 pub mod paths;
+pub mod priority;
 pub mod playback;
 pub mod prompts;
 pub mod record;

@@ -74,6 +74,8 @@ pub struct Ports {
     pub gpu: Arc<dyn Card>,
     /// The microphones connected now: (name, description), the system's default one first.
     pub microphones: Arc<dyn Fn() -> Vec<microphone::Mic> + Send + Sync>,
+    /// Dictate's share of the processor: raised (true) while it works on a dictation, normal again after.
+    pub priority: Arc<dyn Fn(bool) + Send + Sync>,
 }
 
 /// The graphics card and the language model's server on it (waiting::Gpu), and holding the server for a
@@ -323,5 +325,6 @@ pub fn real(root: PathBuf, on_playing: impl Fn(bool) + Send + Sync + 'static) ->
         model: Arc::new(llm::Asked { server: server.clone(), setup: setup.clone() }),
         gpu: Arc::new(RealCard { server, setup }),
         microphones: Arc::new(microphone::connected_now),
+        priority: Arc::new(dictate_core::priority::set),
     }
 }

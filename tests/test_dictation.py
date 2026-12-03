@@ -279,3 +279,18 @@ def test_hovering_over_the_capsule_while_it_works_says_what_it_is_doing(start):
     assert said().endswith(" s")  # (and for how long)
     app.result(mark, timeout=10)
     assert said() == ""  # done: nothing to say
+
+
+def test_dictate_has_a_bigger_share_of_the_processor_only_while_it_turns_a_dictation_into_text(start):
+    """(So a busy app in front, a virtual machine say, doesn't make it crawl; and it doesn't stand up to a game
+    the rest of the time.)"""
+    app = start(refinements=[], env={"FAKE_LLAMA_SLOW": "1"})
+    asked = lambda: app.send("priority")["asked"]
+
+    mark = app.dictate("the first thing", wait=False)
+    eventually(lambda: asked() == [True])  # while it's tidied up
+    app.result(mark)
+    assert asked() == [True, False]  # and normal again after
+
+    app.dictate("the second thing")
+    assert asked() == [True, False, True, False]
