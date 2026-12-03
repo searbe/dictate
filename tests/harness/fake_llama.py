@@ -11,6 +11,7 @@ message, if it has no transcript) and the whole user message decides the answer:
 A token is a word here (/tokenize too); a prompt that leaves no room for max_tokens in the context (-c) is an HTTP
 500, as llama-server's is.
 No rule matches → the transcript comes back unchanged (a model with nothing to fix).
+$FAKE_LLAMA_LOAD: seconds before it starts answering, as a model loading from a cold disk.
 Each request is appended to $FAKE_LLAMA_LOG as {"system", "text", "args"}; startup is logged as {"started"}."""
 import json
 import os
@@ -79,4 +80,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 log({"started": os.getpid(), "args": ARGS})
+if os.environ.get("FAKE_LLAMA_LOAD"):  # (a model read from a cold disk: it takes a while to start answering)
+    import time
+    time.sleep(float(os.environ["FAKE_LLAMA_LOAD"]))
 HTTPServer(("127.0.0.1", int(ARGS[ARGS.index("--port") + 1])), Handler).serve_forever()

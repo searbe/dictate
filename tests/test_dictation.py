@@ -244,3 +244,20 @@ def test_hands_free_alt_and_a_letter_choose_its_refinement_as_usual(start, model
     app.send("keys", up=["c", "alt", "space", "meta", "ctrl"])
 
     assert app.result(mark)["text"] == "hi all!"
+
+
+def test_two_dictations_waiting_for_the_model_are_both_pasted_in_turn(start):
+    """The first after starting, with the model read from a cold disk: slow, so you dictate again meanwhile.
+    Both finish together; each paste reads the clipboard as it is when its keys arrive, so the second was pasted
+    twice and the first lost."""
+    app = start(refinements=[], env={"FAKE_LLAMA_LOAD": "4"})
+    app.focus("org.kde.kate", "notes.txt — Kate")
+
+    app.dictate("the first thing", wait=False)
+    time.sleep(1.5)  # nothing pasted yet: the model's still loading
+    app.dictate("the second thing", wait=False)
+
+    pasted = lambda: [ev["text"] for ev in app.events if ev["type"] == "pasted"]
+    eventually(lambda: len(pasted()) == 2, timeout=15)
+    assert pasted() == ["the first thing", "the second thing"]
+    assert [d["text"] for d in app.dictations()] == ["the first thing", "the second thing"]

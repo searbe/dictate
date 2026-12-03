@@ -75,6 +75,22 @@ pub fn current() -> Option<Rc<App>> {
 }
 
 /// Do something with the app on the GTK thread, from any thread.
+/// A dictation on its way out: put on the clipboard, then pasted, typed or left there.
+struct Outgoing {
+    text: String,
+    class: String, // the focused window's, for the log
+    how: How,
+}
+
+enum How {
+    Copy,
+    Type,
+    Paste { terminal: bool, delay: u64 },
+}
+
+/// ms after the paste keys before the clipboard may change again (the next dictation waiting)
+const PASTED: u64 = 300;
+
 pub fn on_main(what: impl FnOnce(&Rc<App>) + Send + 'static) {
     glib::MainContext::default().invoke(move || {
         if let Some(app) = APP.with(|app| app.borrow().clone()) {
@@ -129,6 +145,8 @@ pub struct App {
     dictating: RefCell<Option<Dictating>>,
     since: Cell<Option<SystemTime>>,       // when it started
     cancelled: RefCell<Option<PathBuf>>,   // the recording of a dictation to drop (it was the first tap of the transcribe gesture)
+    outbox: RefCell<std::collections::VecDeque<Outgoing>>, // dictations to put on the clipboard and paste, in turn
+    sending: Cell<bool>,                   // one of them is being pasted now
     previous: RefCell<Option<PathBuf>>,    // the recording of the dictation before this one
     wav: RefCell<Option<PathBuf>>,         // the recording of the latest dictation
     pub session: RefCell<Option<Arc<Session>>>, // the call being transcribed
@@ -191,6 +209,8 @@ impl App {
             dictating: RefCell::new(None),
             since: Cell::new(None),
             cancelled: RefCell::new(None),
+            outbox: RefCell::default(),
+            sending: Cell::new(false),
             previous: RefCell::new(None),
             wav: RefCell::new(None),
             session: RefCell::new(None),
@@ -744,9 +764,14 @@ impl App {
             return;
         }
         self.set_state(State::Idle);
-        if self.cancelled.borrow().as_deref() == Some(Path::new(&d.audio)) || d.text.is_empty() {
-            let _ = std::fs::remove_file(&d.audio); // it was the first tap of the transcribe gesture; or nothing heard
-            return;
+        if self.cancelled.borrow().as_deref() == Some(Path::new(&d.audio)) {
+            let _ = std::fs::remove_file(&d.audio); // it was the first tap of the transcribe gesture
+            return log!("app: dropped: it was the first tap of Ctrl+Win+Win");
+        }
+        if d.text.is_empty() {
+            let seconds = std::fs::metadata(&d.audio).map_or(0.0, |file| file.len().saturating_sub(44) as f64 / 32000.0);
+            let _ = std::fs::remove_file(&d.audio);
+            return log!("app: nothing heard in {seconds:.1} s of recording: nothing pasted");
         }
         let keep_audio = self.settings.borrow().keep_audio_hours() != Some(0.0);
         if !keep_audio {
@@ -758,20 +783,57 @@ impl App {
         if let Some(page) = self.page("dictations") {
             page.changed();
         }
-        self.copy(&d.text);
-        if !paste {
-            log!("app: copied, not pasted");
+        let how = if !paste {
+            How::Copy
+        } else if d.remote && self.remote.on_remote_screen() {
+            How::Type // the other computer has no access to our clipboard paste, so type it; Synergy forwards the keys
+        } else {
+            How::Paste { terminal: TERMINALS.iter().any(|terminal| d.class.to_lowercase().contains(terminal)), delay }
+        };
+        self.outbox.borrow_mut().push_back(Outgoing { text: d.text.clone(), class: d.class.clone(), how });
+        self.send_next();
+    }
+
+    /// Put the next dictation waiting on the clipboard and paste (or type) it; then the one after. One at a time:
+    /// two finished together (both waiting for the model to load) both pasted the second, the first lost, since
+    /// each paste reads the clipboard as it is when the keys arrive.
+    fn send_next(self: &Rc<Self>) {
+        if self.sending.get() {
+            return;
         }
+        let Some(next) = self.outbox.borrow_mut().pop_front() else { return };
+        self.copy(&next.text);
         let keyboard = self.ports.keyboard.clone();
-        if paste && d.remote && self.remote.on_remote_screen() {
-            // the other computer has no access to our clipboard paste, so type it; Synergy forwards the keys
-            let text = d.text.clone();
-            log!("app: typing it on the other computer");
-            std::thread::spawn(move || keyboard.type_text(&text));
-        } else if paste {
-            let terminal = TERMINALS.iter().any(|terminal| d.class.to_lowercase().contains(terminal));
-            log!("app: pasting into {:?}{}, in {delay} ms", d.class, if terminal { " (a terminal: Ctrl+Shift+V)" } else { "" });
-            glib::timeout_add_local_once(Duration::from_millis(delay), move || keyboard.paste(terminal));
+        let app = Rc::downgrade(self);
+        let then = move || {
+            if let Some(app) = app.upgrade() {
+                app.sending.set(false);
+                app.send_next();
+            }
+        };
+        match next.how {
+            How::Copy => log!("app: copied, not pasted"),
+            How::Type => {
+                log!("app: typing it on the other computer");
+                self.sending.set(true);
+                drop(then); // (from the typing thread: on_main finds the app itself)
+                std::thread::spawn(move || {
+                    keyboard.type_text(&next.text);
+                    on_main(|app| {
+                        app.sending.set(false);
+                        app.send_next();
+                    });
+                });
+            }
+            How::Paste { terminal, delay } => {
+                log!("app: pasting into {:?}{}, in {delay} ms", next.class, if terminal { " (a terminal: Ctrl+Shift+V)" } else { "" });
+                self.sending.set(true);
+                glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+                    keyboard.paste(terminal);
+                    // (the app pasted into reads the clipboard when the keys arrive: not changed until it has)
+                    glib::timeout_add_local_once(Duration::from_millis(PASTED), then);
+                });
+            }
         }
     }
 
