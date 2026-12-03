@@ -619,13 +619,22 @@ impl App {
             ..Default::default()
         };
         let (model, gpu, data) = (self.ports.model.clone(), self.ports.gpu.clone(), self.data.clone());
+        let held = self.since.get().and_then(|since| since.elapsed().ok()).map_or(0.0, |held| held.as_secs_f64());
         std::thread::spawn(move || {
+            let began = std::time::Instant::now();
+            let took = |since: &mut std::time::Instant| {
+                let ms = since.elapsed().as_millis();
+                *since = std::time::Instant::now();
+                ms
+            };
+            let mut step = began;
             // stop recording, transcribe, cleanup, a refinement: Alt+letter's, or (Alt alone, or a refinement's
             // letter since deleted) ask which, or (no Alt) the refinement matching the focused app, else the
             // default refinement. Then paste (on the GTK thread); paste false: only keep and copy it, and say so.
             let (mut d, context) = (dictation, window.describe());
             dictating.rec.stop(); // here, not on the GTK thread: pw-record takes ~0.35 s to finish the file
             d.raw = dictating.hearing.finish(); // most of it, if not all, was recognised while you were speaking
+            let heard = took(&mut step);
             let mut pick = false;
             if d.cleanup && !d.raw.is_empty() {
                 d.cleaned = refine::cleanup(model.as_ref(), &data, &d.raw, &context);
@@ -633,6 +642,7 @@ impl App {
                 d.cleaned = d.raw.clone();
             }
             d.text = d.cleaned.clone();
+            let cleaned = took(&mut step);
             let refinement = if alt && !d.raw.is_empty() {
                 let chosen = letter.and_then(|letter| refinements::for_key(&data, &letter.to_string()));
                 pick = chosen.is_none();
@@ -651,6 +661,12 @@ impl App {
             if d.cleanup {
                 gpu.release();
             }
+            let refined = took(&mut step);
+            log!(
+                "app: let go after {held:.1} s; heard {} words in {heard} ms, cleanup {cleaned} ms, refinement {refined} ms ({} ms in all)",
+                d.raw.split_whitespace().count(),
+                began.elapsed().as_millis()
+            );
             on_main(move |app| {
                 if pick {
                     app.pick_refinement(d, window);
