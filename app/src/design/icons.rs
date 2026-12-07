@@ -9,74 +9,19 @@ use gtk::{cairo, gdk, glib};
 
 use super::tokens::rgba;
 
-/// The settings gear's teeth: n lines from radius inner to outer around (8, 8).
-fn spokes(inner: f64, outer: f64, n: usize) -> String {
-    let lines = (0..n).map(|k| {
-        let a = k as f64 * PI / (n / 2) as f64;
-        format!("m {} {} l {} {}", 8.0 + inner * a.cos(), 8.0 + inner * a.sin(), 8.0 + outer * a.cos(), 8.0 + outer * a.sin())
-    });
-    lines.collect::<Vec<_>>().join(" ")
+/// Every icon's name. The icons are drawn in Kiln (docs/design/icons.kiln) and exported to drawn_icons.rs by
+/// scripts/icons_from_kiln.py: change them there, not here.
+pub use super::drawn_icons::NAMES as ICONS;
+
+/// Icon name's parts: (path, filled, stroked); none for a name there's no icon for.
+fn parts(name: &str) -> &'static [(&'static str, bool, bool)] {
+    super::drawn_icons::PARTS.iter().find(|(icon, _)| *icon == name).map_or(&[], |(_, parts)| parts)
 }
 
-/// Every icon's name.
-pub const ICONS: [&str; 26] = [
-    "mic", "history", "transcript", "refinements", "voices", "settings", "search", "copy", "play", "stop", "pause",
-    "trash", "undo", "folder", "open", "plus", "check", "warning", "close", "record", "up", "hourglass", "down",
-    "tidy", "gpu", "cpu",
-];
-
-/// Each icon on a 16×16 grid, as path commands: m x y (move), l x y (line), c x1 y1 x2 y2 x y (curve),
+/// A path in the icons' notation, on a 16×16 grid: m x y (move), l x y (line), c x1 y1 x2 y2 x y (curve),
 /// a cx cy r start end (arc; angles in turns), r x y w h radius (rounded rectangle), n (new sub-path), z (close).
-fn icon_path(name: &str) -> String {
-    let path = match name {
-        "mic" => "n a 8 4.5 2.5 .5 0 l 10.5 7.5 a 8 7.5 2.5 0 .5 z n a 8 7.5 4.5 0 .5 m 8 12 l 8 14.5",
-        "history" => "n a 8 8 6 0 1 m 8 4.5 l 8 8 l 10.5 9.5",
-        "transcript" => "m 3 4 l 13 4 m 3 7 l 11 7 m 3 10 l 13 10 m 3 13 l 9 13",
-        "refinements" => {
-            "m 8 2 c 8.5 5.5 10.5 7.5 14 8 c 10.5 8.5 8.5 10.5 8 14 c 7.5 10.5 5.5 8.5 2 8 c 5.5 7.5 7.5 5.5 8 2 z"
-        }
-        "voices" => "n a 8 5.5 2.75 0 1 m 2.75 14 c 3 10.5 5.5 9.5 8 9.5 c 10.5 9.5 13 10.5 13.25 14",
-        "settings" => return format!("n a 8 8 2.25 0 1 {} n a 8 8 4.2 0 1", spokes(4.2, 6.0, 8)),
-        "search" => "n a 7 7 4.25 0 1 m 10.2 10.2 l 13.5 13.5",
-        "copy" => "r 5.5 5.5 8 8 1.75 m 3.5 10.5 l 3.5 4.25 c 3.5 3.5 3.5 2.5 4.5 2.5 l 10.5 2.5",
-        "play" => "m 5 3 l 13 8 l 5 13 z",
-        "stop" => "r 4 4 8 8 1.5",
-        "pause" => "m 5.5 3.5 l 5.5 12.5 m 10.5 3.5 l 10.5 12.5",
-        "trash" => "m 2.5 4.5 l 13.5 4.5 m 6 4.5 l 6 2.5 l 10 2.5 l 10 4.5 m 4 4.5 l 4.75 13.5 l 11.25 13.5 l 12 4.5",
-        "undo" => {
-            "m 5.5 3 l 2.5 6 l 5.5 9 m 2.5 6 l 9.5 6 c 12 6 13.5 7.5 13.5 9.75 c 13.5 12 12 13.5 9.5 13.5 l 6.5 13.5"
-        }
-        "folder" => "m 2 4 l 6 4 l 7.5 5.5 l 14 5.5 l 14 12.5 l 2 12.5 z",
-        "open" => "m 9 2.5 l 13.5 2.5 l 13.5 7 m 13.5 2.5 l 7.5 8.5 m 11.5 9.5 l 11.5 13.5 l 2.5 13.5 l 2.5 4.5 l 6.5 4.5",
-        "plus" => "m 8 3 l 8 13 m 3 8 l 13 8",
-        "check" => "m 3 8.5 l 6.5 12 l 13 4.5",
-        "warning" => "m 8 2.5 l 14 13 l 2 13 z m 8 6.5 l 8 9.25 m 8 11.25 l 8 11.3",
-        "close" => "m 4 4 l 12 12 m 12 4 l 4 12",
-        "record" => "n a 8 8 4 0 1",
-        "up" => "m 3.5 10.5 l 8 6 l 12.5 10.5",
-        "hourglass" => {
-            "m 4 2.5 l 12 2.5 m 4 13.5 l 12 13.5 m 5 2.5 l 5 4.5 l 8 8 l 11 4.5 l 11 2.5 \
-             m 5 13.5 l 5 11.5 l 8 8 l 11 11.5 l 11 13.5"
-        }
-        "down" => "m 3.5 5.5 l 8 10 l 12.5 5.5",
-        // a broom: cleanup (the capsule, while it works; drawn and compared with others in Kiln)
-        "tidy" => "m 13.5 2.5 l 9 7 m 7 6 l 10 9 m 7.75 6.75 l 2.5 9.5 m 8.5 7.5 l 4 12 m 9.25 8.25 l 6.5 13.5",
-        // a graphics card (two fans) and a processor (a chip and its pins): where the model runs
-        "gpu" => "r 1.5 4 13 8 1.5 n a 5.5 8 2 0 1 n a 10.5 8 2 0 1",
-        "cpu" => {
-            "r 4.5 4.5 7 7 1.25 m 6.5 2 l 6.5 4.5 m 9.5 2 l 9.5 4.5 m 6.5 11.5 l 6.5 14 m 9.5 11.5 l 9.5 14 \
-             m 2 6.5 l 4.5 6.5 m 2 9.5 l 4.5 9.5 m 11.5 6.5 l 14 6.5 m 11.5 9.5 l 14 9.5"
-        }
-        _ => "",
-    };
-    path.to_string()
-}
-
-const FILLED: [&str; 3] = ["play", "stop", "record"];
-
-/// Draw icon name's path (icon_path); the caller strokes and fills it. A path that's cut short draws up to there.
-fn icon_paths(cr: &cairo::Context, name: &str) {
-    let path = icon_path(name);
+/// The caller strokes or fills it. A path that's cut short draws up to there.
+fn icon_paths(cr: &cairo::Context, path: &str) {
     let mut words = path.split_whitespace();
     while let Some(op) = words.next() {
         let count = match op {
@@ -129,12 +74,17 @@ pub fn draw_icon(cr: &cairo::Context, name: &str, x: f64, y: f64, size: f64, col
     cr.set_line_width(1.5);
     cr.set_line_cap(cairo::LineCap::Round);
     cr.set_line_join(cairo::LineJoin::Round);
-    cr.new_path();
-    icon_paths(cr, name);
-    if FILLED.contains(&name) {
-        let _ = cr.fill_preserve();
+    for &(path, filled, stroked) in parts(name) {
+        cr.new_path();
+        icon_paths(cr, path);
+        if filled {
+            let _ = cr.fill_preserve();
+        }
+        if stroked {
+            let _ = cr.stroke();
+        }
     }
-    let _ = cr.stroke();
+    cr.new_path();
     let _ = cr.restore();
 }
 
@@ -286,28 +236,34 @@ mod tests {
     }
 
     #[test]
-    fn every_icon_path_is_whole_commands() {
+    fn every_exported_path_is_whole_commands() {
+        // (what scripts/icons_from_kiln.py wrote: a command it got wrong would draw the icon cut short)
         for name in ICONS {
-            let path = icon_path(name);
-            let mut words = path.split_whitespace();
-            while let Some(op) = words.next() {
-                let count = match op {
-                    "m" | "l" => 2,
-                    "c" => 6,
-                    "a" | "r" => 5,
-                    "n" | "z" => 0,
-                    other => panic!("{name}: {other} is no command"),
-                };
-                let numbers = words.by_ref().take(count).filter(|word| word.parse::<f64>().is_ok()).count();
-                assert_eq!(numbers, count, "{name}: {op}");
+            for (path, _, _) in parts(name) {
+                let mut words = path.split_whitespace();
+                while let Some(op) = words.next() {
+                    let count = match op {
+                        "m" | "l" => 2,
+                        "c" => 6,
+                        "a" | "r" => 5,
+                        "n" | "z" => 0,
+                        other => panic!("{name}: {other} is no command"),
+                    };
+                    let numbers = words.by_ref().take(count).filter(|word| word.parse::<f64>().is_ok()).count();
+                    assert_eq!(numbers, count, "{name}: {op}");
+                }
             }
         }
     }
 
     #[test]
-    fn the_gear_has_eight_teeth() {
-        assert_eq!(spokes(4.2, 6.0, 8).matches("m ").count(), 8);
-        assert!(spokes(4.2, 6.0, 8).starts_with("m 12.2 8 l 14 8"));
+    fn each_icon_drawn_in_kiln_is_exported_once_and_has_parts() {
+        let names: std::collections::HashSet<_> = ICONS.iter().collect();
+        assert_eq!(names.len(), ICONS.len());
+        for needed in ["mic", "settings", "hourglass", "tidy", "gpu", "cpu", "record", "warning"] {
+            assert!(!parts(needed).is_empty(), "{needed}");
+        }
+        assert!(parts("record").iter().any(|&(_, filled, _)| filled)); // (the filled ones still are)
     }
 
     #[test]

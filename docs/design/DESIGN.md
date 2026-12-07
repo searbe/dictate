@@ -93,12 +93,19 @@ selecting a row. With the desktop's animations off (`gtk-enable-animations`), ev
 
 ## Icons
 
-16 px on a 16 px grid, 1.5 px strokes with round caps and joins, outline only, drawn by `design.Icon` so they
+16 px on a 16 px grid, 1.5 px strokes with round caps and joins, outline only, drawn by Dictate itself (`app/src/design/icons.rs`) so they
 look the same on every desktop theme. Colour `text-2` at rest, `text` on hover, `accent` when on. One icon per
 action, always with a tooltip naming the action ("Copy", "Delete"), which is also how tests find them.
 
 The set: `mic`, `history`, `transcript`, `refinements`, `voices`, `settings`, `search`, `copy`, `play`, `stop`,
-`pause`, `trash`, `undo` (the original text), `folder`, `open`, `plus`, `check`, `warning`, `close`.
+`pause`, `trash`, `undo` (the original text), `folder`, `open`, `plus`, `check`, `warning`, `close`, `record`, `up`,
+`down`, `hourglass`, and for the capsule while it works `tidy` (cleanup), `gpu` and `cpu` (where the model runs).
+
+They're drawn in Kiln: `docs/design/icons.kiln`, each icon a group named after it on its own 160-unit cell (10
+times the 16 px grid, so the 1.5 px lines are 15 units). Change or add one there, save, then run
+`python3 scripts/icons_from_kiln.py`, which writes `app/src/design/drawn_icons.rs`; build, and the app draws it.
+Within a group, each shape is one part: its border is drawn if it has one, and it's filled if it has a fill
+(`play`, `stop`, `record` and the warning sign's dot).
 
 ## The app icon
 

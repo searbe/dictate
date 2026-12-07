@@ -8,6 +8,7 @@
 
 mod diff;
 mod hud;
+mod drawn_icons;
 mod icons;
 mod tokens;
 mod widgets;

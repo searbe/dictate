@@ -782,8 +782,9 @@ impl Test {
             }
             "screenshot" => {
                 let (window, path) = (or_fail!(window()), text("path").unwrap_or_default());
-                // (tried again for a second if nothing's drawn at that moment: between two frames, say)
-                let tries = Rc::new(RefCell::new(10));
+                // (tried again for three seconds if nothing's drawn at that moment: between two frames, say, or while
+                // the capsule's shape changes)
+                let tries = Rc::new(RefCell::new(30));
                 glib::timeout_add_local(Duration::from_millis(100), move || {
                     *tries.borrow_mut() -= 1;
                     match widgets::screenshot(&window, &path) {
