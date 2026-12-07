@@ -30,6 +30,8 @@ const BARS: usize = 11;
 const BAR_W: f64 = 3.0;
 const BAR_GAP: f64 = 2.0;
 const PROFILE: [f64; BARS] = [0.35, 0.5, 0.65, 0.8, 0.92, 1.0, 0.92, 0.8, 0.65, 0.5, 0.35]; // the middle bars taller
+const GLYPH: f64 = 12.0; // px: the icons of what it's at, while it works
+const GLYPH_GAP: f64 = 6.0; // between the dots and them
 const DRAG: f64 = 3.0; // px the pointer moves with the button down before it's a drag, not a click
 const SETTLE: Duration = Duration::from_millis(500); // after the last move before it counts as put down
 
@@ -93,6 +95,16 @@ struct Look {
     target: f64,
     morph_at: Instant,
     loud: f64,
+    step: Option<Steps>, // while it works: what at, after the three dots
+}
+
+/// What the capsule shows of a dictation being worked on, after its three dots: the step's icon (transcript:
+/// transcribing the rest; hourglass: waiting for the language model to load; tidy: cleanup; refinements: a
+/// refinement), and where the model runs (gpu or cpu), for the steps that use it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Steps {
+    pub icon: &'static str,
+    pub place: Option<&'static str>,
 }
 
 pub struct Capsule {
@@ -129,6 +141,7 @@ impl Capsule {
                 target: DOT,
                 morph_at: now,
                 loud: 0.0,
+                step: None,
             }),
             session: RefCell::new(None),
             level: RefCell::new(Box::new(|| 0.0)),
@@ -212,7 +225,13 @@ impl Capsule {
     fn wanted(&self) -> f64 {
         let look = self.look.borrow();
         if look.state != State::Idle {
-            return 12.0 + 8.0 + 8.0 + BARS as f64 * BAR_W + (BARS - 1) as f64 * BAR_GAP + 10.0 + measure("0:00") + 14.0;
+            let bars = 12.0 + 8.0 + 8.0 + BARS as f64 * BAR_W + (BARS - 1) as f64 * BAR_GAP + 10.0;
+            let after = match &look.step {
+                // the dots, then the step's icon and (maybe) where
+                Some(step) if look.state == State::Busy => 24.0 + GLYPH_GAP + GLYPH + step.place.map_or(0.0, |_| 3.0 + GLYPH),
+                _ => measure("0:00"),
+            };
+            return bars + after.max(measure("0:00")) + 14.0;
         }
         match &look.call {
             Some(call) => (16.0 + 8.0 + 8.0 + measure(&call.words) + 16.0).min(W - 2.0 * PAD),
@@ -322,6 +341,20 @@ impl Capsule {
             }
         });
         self.area.add_controller(hover);
+    }
+
+    /// While it works: what at (see Steps); None: nothing after the dots.
+    pub fn set_step(&self, step: Option<Steps>) {
+        let changed = self.look.borrow().step != step;
+        if changed {
+            self.look.borrow_mut().step = step;
+            self.retarget();
+            self.area.queue_draw();
+        }
+    }
+
+    pub fn step(&self) -> Option<Steps> {
+        self.look.borrow().step.clone()
     }
 
     /// What hovering over it says (None: nothing).
@@ -496,6 +529,16 @@ impl Capsule {
                     let a = 0.35 + 0.65 * (0.5 + 0.5 * (t * 2.0 * PI / d::PULSE * 1.5 - k as f64 * 0.9).sin());
                     cr.arc(tx + 4.0 + k as f64 * 8.0, cy, 1.8, 0.0, 2.0 * PI);
                     fill(cr, d::rgba_alpha("text-2", a as f32 * grown));
+                }
+                // what it's at, and where the model runs: glanced at, not read (the tooltip says it in words)
+                if let Some(step) = &look.step {
+                    let gx = tx + 24.0 + GLYPH_GAP;
+                    let colour = d::rgba_alpha("text-2", grown);
+                    d::draw_icon(cr, step.icon, gx, cy - GLYPH / 2.0, GLYPH, &colour);
+                    if let Some(place) = step.place {
+                        let faint = d::rgba_alpha("text-3", grown);
+                        d::draw_icon(cr, place, gx + GLYPH + 3.0, cy - GLYPH / 2.0, GLYPH, &faint);
+                    }
                 }
             }
         } else if let Some(call) = &look.call {

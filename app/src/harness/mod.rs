@@ -645,7 +645,8 @@ impl Test {
                 done
             }
             "priority" => Answer::Now(Ok(json!({"asked": *self.world.priority.lock().unwrap()}))),
-            "icon" => Answer::Now(Ok(json!({"waiting": app.capsule.waiting(), "status": app.status(), "tooltip": app.capsule.tooltip()}))),
+            "icon" => Answer::Now(Ok(json!({"waiting": app.capsule.waiting(), "status": app.status(), "tooltip": app.capsule.tooltip(),
+                "step": app.capsule.step().map(|step| json!({"icon": step.icon, "place": step.place}))}))),
             "flashing" => {
                 // watched for a second: is it ever lit up, and ever not?
                 let (app, seen, left) = (app.clone(), Rc::new(RefCell::new((false, false))), Rc::new(RefCell::new(100)));

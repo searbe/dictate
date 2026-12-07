@@ -19,9 +19,10 @@ fn spokes(inner: f64, outer: f64, n: usize) -> String {
 }
 
 /// Every icon's name.
-pub const ICONS: [&str; 23] = [
+pub const ICONS: [&str; 26] = [
     "mic", "history", "transcript", "refinements", "voices", "settings", "search", "copy", "play", "stop", "pause",
     "trash", "undo", "folder", "open", "plus", "check", "warning", "close", "record", "up", "hourglass", "down",
+    "tidy", "gpu", "cpu",
 ];
 
 /// Each icon on a 16×16 grid, as path commands: m x y (move), l x y (line), c x1 y1 x2 y2 x y (curve),
@@ -58,6 +59,14 @@ fn icon_path(name: &str) -> String {
              m 5 13.5 l 5 11.5 l 8 8 l 11 11.5 l 11 13.5"
         }
         "down" => "m 3.5 5.5 l 8 10 l 12.5 5.5",
+        // a broom: cleanup (the capsule, while it works; drawn and compared with others in Kiln)
+        "tidy" => "m 13.5 2.5 l 9 7 m 7 6 l 10 9 m 7.75 6.75 l 2.5 9.5 m 8.5 7.5 l 4 12 m 9.25 8.25 l 6.5 13.5",
+        // a graphics card (two fans) and a processor (a chip and its pins): where the model runs
+        "gpu" => "r 1.5 4 13 8 1.5 n a 5.5 8 2 0 1 n a 10.5 8 2 0 1",
+        "cpu" => {
+            "r 4.5 4.5 7 7 1.25 m 6.5 2 l 6.5 4.5 m 9.5 2 l 9.5 4.5 m 6.5 11.5 l 6.5 14 m 9.5 11.5 l 9.5 14 \
+             m 2 6.5 l 4.5 6.5 m 2 9.5 l 4.5 9.5 m 11.5 6.5 l 14 6.5 m 11.5 9.5 l 14 9.5"
+        }
         _ => "",
     };
     path.to_string()

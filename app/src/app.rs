@@ -404,6 +404,7 @@ impl App {
     fn show_step(&self) {
         let words = self.step_words();
         self.capsule.set_tooltip(words.as_deref());
+        self.capsule.set_step(self.step_icons());
         if let Some(tray) = &*self.tray.borrow() {
             tray.update_menu(self.status(), tray::items(&self.menu()));
         }
@@ -428,6 +429,23 @@ impl App {
             Step::Refinement(name) => format!("Applying the \u{201c}{name}\u{201d} refinement{place}"),
         };
         Some(format!("{words} · {} s", since.elapsed().as_secs()))
+    }
+
+    /// The same, as the capsule shows it after its dots: an icon for the step, and one for where the model runs.
+    fn step_icons(&self) -> Option<capsule::Steps> {
+        let step = self.step.borrow().as_ref()?.0.clone();
+        let place = match self.ports.gpu.mode().as_deref() {
+            Some("gpu") => Some("gpu"),
+            Some("cpu") => Some("cpu"),
+            _ => None,
+        };
+        let loaded = self.ports.gpu.loaded();
+        Some(match step {
+            Step::Hearing => capsule::Steps { icon: "transcript", place: None },
+            Step::Cleanup | Step::Refinement(_) if !loaded => capsule::Steps { icon: "hourglass", place },
+            Step::Cleanup => capsule::Steps { icon: "tidy", place },
+            Step::Refinement(_) => capsule::Steps { icon: "refinements", place },
+        })
     }
 
     /// What Dictate's doing, for the tray icon's tooltip: while transcribing, for how long, and the topic.
