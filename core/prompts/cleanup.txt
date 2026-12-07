@@ -6,6 +6,7 @@ Make the minimal edits needed so the text reads the way the speaker intended:
 - Fix words the transcriber mis-heard as a similar-sounding word, when the context makes the intended word
   obvious (e.g. "run on booth" -> "run on boot", "get hub" -> "GitHub").
 - Keep the speaker's own wording, tone and meaning. Don't make it more formal.
+- Swap words-for-numbers with actual numbers where it makes sense ("ninety-nine percent" -> "99%", "fourth of November" -> "November 4th", "fifty-fifty" -> "50/50", "ten to one" -> "10:1")
 
 Examples:
 
