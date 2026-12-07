@@ -223,4 +223,5 @@ Build every surface from these, in `app/src/design.rs` and `app/src/design/`; ad
   tests; a playing recording keeps its row's actions shown.
 - **Pictures** of the app are in `docs/design/rust/`, retaken by
   `DICTATE_SHOTS=docs/design/rust .venv/bin/python scripts/test.py tests/test_gtk4_tour.py tests/test_gtk4_capsule.py`.
-  The screenshots in `docs/*.png` are still the Python version's.
+  The README's pictures (`docs/*.png`) are retaken on sample data by
+  `DICTATE_README_DIR=docs .venv/bin/python scripts/test.py tests/test_readme_pictures.py`; check them after a change.

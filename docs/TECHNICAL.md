@@ -86,8 +86,10 @@ Each file in `core/src/` explains itself at the top, with what was measured to c
 | **Disk** | ~12 GB for the models | SSD, so the models load quickly |
 | **Microphone** | Built-in | A headset or close-up mic: the biggest single help in noisy rooms |
 
-Transcription takes 0.1 s or less after you let go. Refining is the slow part: about 0.5–1.5 s with a free GPU
-(tested on a Radeon RX 9070 XT), 1–2 s on a recent 8-core CPU, longer on laptops.
+Transcription takes 0.1 s or less after you let go. Refining is the slow part: cleanup and a refinement are two
+passes of the model, about 1 s each with a free GPU (a Radeon RX 9070 XT, 9B model) and 2–4 s each on a Ryzen 7
+9800X3D (4B model), for a sentence or two; the time grows with the length of the dictation. The integrated graphics
+of that processor was measured too: about half its speed, so it isn't used.
 
 ## Setup (self-contained)
 `./setup.sh` installs into this folder and nothing anywhere else, and is safe to re-run:
