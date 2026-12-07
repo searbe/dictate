@@ -46,6 +46,8 @@ def main():
     finally:
         kiln.terminate()
         kiln.wait()
+        # (kiln may be a launcher, e.g. into a distrobox, whose Kiln outlives it: that one is stopped by its port)
+        subprocess.run(["pkill", "-f", f"kiln --headless --port {port} "], check=False)
     icons = export(document["nodes"])
     OUT.write_text(rust(icons))
     print(f"{len(icons)} icons written to {OUT.relative_to(ROOT)}")
