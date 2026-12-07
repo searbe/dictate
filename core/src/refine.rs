@@ -174,6 +174,19 @@ fn alike(a: &[String], b: &[String]) -> f64 {
     2.0 * shared as f64 / (a.len() + b.len()) as f64
 }
 
+/// Whether cleanup cutting before to after is the speaker correcting themselves ("send it to John, actually, no,
+/// send it to Sarah"), which can drop more than half: they said a correction word, and the answer is made of
+/// their words, only fewer (not an answer of its own), and not almost nothing.
+fn corrected(before: &[String], after: &[String]) -> bool {
+    const SIGNALS: [&str; 6] = ["actually", "no", "sorry", "wait", "rather", "scratch"];
+    let signalled = before.iter().any(|word| SIGNALS.contains(&word.as_str()))
+        || before.windows(2).any(|pair| pair[0] == "i" && pair[1] == "mean");
+    let said: HashSet<&String> = before.iter().collect();
+    let theirs = after.iter().filter(|word| said.contains(word)).count() as f64;
+    signalled && !after.is_empty() && theirs >= 0.9 * after.len() as f64
+        && after.join(" ").len() as f64 >= 0.2 * before.join(" ").len() as f64
+}
+
 /// Why out looks like the model rewrote, cut or answered the message instead of refining it, or None.
 /// strict: for cleanup, which changes little; a refinement may reshape the text.
 pub fn suspicious(text: &str, out: &str, strict: bool) -> Option<&'static str> {
@@ -184,7 +197,7 @@ pub fn suspicious(text: &str, out: &str, strict: bool) -> Option<&'static str> {
         return Some("lost the questions");
     }
     let (before, after) = (words(text), words(out));
-    if (after.join(" ").len() as f64) < before.join(" ").len() as f64 / 2.0 {
+    if (after.join(" ").len() as f64) < before.join(" ").len() as f64 / 2.0 && !(strict && corrected(&before, &after)) {
         return Some("cut by over half");
     }
     if out.contains('[') && !text.contains('[') {
@@ -388,6 +401,32 @@ mod tests {
         assert_eq!(suspicious(said, "So the plan is we meet.", true), Some("cut by over half"));
         assert_eq!(suspicious(said, "So the plan is we meet.", false), Some("cut by over half"));
         assert_eq!(suspicious(said, "The plan: we meet at the station, then walk to the restaurant together.", true), None);
+    }
+
+    #[test]
+    fn cleanup_keeping_only_what_the_speaker_corrected_themselves_to_is_kept() {
+        // (the real models' answers: thrown away, the dictation was pasted with the correction still in it)
+        let corrected = [
+            ("send the invoice to John, actually, no, send it to Sarah", "Send the invoice to Sarah."),
+            ("I'll do it tomorrow, scratch that, I'll do it today", "I'll do it today."),
+            ("ask him to call me I mean ask her to call me", "Ask her to call me."),
+            ("the build is broken wait no the tests are broken", "The tests are broken."),
+        ];
+        for (said, cleaned) in corrected {
+            assert_eq!(suspicious(said, cleaned, true), None, "{said}");
+        }
+        // a refinement still may not cut it so far, and nor may cleanup without a correction
+        assert_eq!(suspicious(corrected[0].0, corrected[0].1, false), Some("cut by over half"));
+        let plain = "so the plan is we meet at the station and then walk over to the restaurant together";
+        assert_eq!(suspicious(plain, "So the plan is we meet.", true), Some("cut by over half"));
+    }
+
+    #[test]
+    fn an_answer_is_not_taken_for_a_correction() {
+        // words of its own, or almost nothing left
+        let said = "what's the capital of France, no wait, of Spain, can you tell me";
+        assert_eq!(suspicious(said, "Madrid.", true), Some("cut by over half"));
+        assert_eq!(suspicious("tell me if it works or not, actually no, just fix it please", "Fix it.", true), Some("cut by over half"));
     }
 
     #[test]
